@@ -1,0 +1,17 @@
+{
+  "name": "librecodecoop/librefinance-sicoob",
+  "description": "Optional read-only Sicoob statement connector for LibreFinance.",
+  "type": "project",
+  "license": "AGPL-3.0-or-later",
+  "require": {
+    "php": ">=8.3 <8.6"
+  },
+  "autoload": {
+    "psr-4": {
+      "OCA\\LibreFinanceSicoob\\": "lib/"
+    }
+  },
+  "scripts": {
+    "lint": "find appinfo lib -type f -name '*.php' -print0 | xargs -0 -r -n 1 php -l"
+  }
+}
