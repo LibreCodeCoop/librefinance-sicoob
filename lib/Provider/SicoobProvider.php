@@ -46,11 +46,17 @@ final class SicoobProvider implements BankProviderInterface {
         if ($context->providerId !== self::PROVIDER_ID || $context->currency !== 'BRL') {
             throw new DomainException('bank_binding_scope_mismatch');
         }
-        if ($from > $through || (int)$from->diff($through)->format('%a') > 35) {
-            throw new InvalidArgumentException('invalid_polling_window');
-        }
         if ($from->format('H:i:s') !== '00:00:00' || $through->format('H:i:s') !== '00:00:00') {
             throw new InvalidArgumentException('date_only_required');
+        }
+        // Single calendar-date convention: each endpoint's own wall-clock date
+        // (as written in its timezone) is the requested day. Both are rebuilt
+        // at UTC midnight so offsets never shift, add or drop a day.
+        $utc = new \DateTimeZone('UTC');
+        $from = new DateTimeImmutable($from->format('Y-m-d') . ' 00:00:00', $utc);
+        $through = new DateTimeImmutable($through->format('Y-m-d') . ' 00:00:00', $utc);
+        if ($from > $through || (int)$from->diff($through)->format('%a') > 35) {
+            throw new InvalidArgumentException('invalid_polling_window');
         }
 
         $reader = ($this->readerResolver)($context);

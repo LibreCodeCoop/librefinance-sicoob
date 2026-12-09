@@ -75,6 +75,23 @@ final class SicoobProviderTest extends TestCase {
         $p->fetch($this->ctx(), new DateTimeImmutable('2026-01-31'), new DateTimeImmutable('2026-02-01'));
     }
 
+    public function testMixedTimezoneEndpointsKeepRequestedFinalDay(): void {
+        $p = new SicoobProvider(fn($c) => $this->reader($c, [$this->resp('a', '2026-01-31'), $this->resp('b', '2026-02-01')]));
+        $e = $p->fetch($this->ctx(),
+            new DateTimeImmutable('2026-01-31 00:00:00', new \DateTimeZone('Pacific/Auckland')),
+            new DateTimeImmutable('2026-02-01 00:00:00', new \DateTimeZone('America/Sao_Paulo')));
+        $this->assertCount(2, $e);
+        $this->assertSame('2026-02-01', $e[1]->date);
+    }
+
+    public function testSameZoneMultiMonthPositiveControl(): void {
+        $tz = new \DateTimeZone('America/Sao_Paulo');
+        $p = new SicoobProvider(fn($c) => $this->reader($c, [
+            $this->resp('a', '2026-01-31'), $this->resp('b', '2026-02-28'), $this->resp('c', '2026-03-02')]));
+        $e = $p->fetch($this->ctx(), new DateTimeImmutable('2026-01-31', $tz), new DateTimeImmutable('2026-03-02', $tz));
+        $this->assertCount(3, $e);
+    }
+
     public function testUnavailableTransport(): void {
         $this->expectExceptionMessage('sicoob_transport_unavailable');
         (new SicoobProvider(fn($c) => $this->reader($c, [])))
