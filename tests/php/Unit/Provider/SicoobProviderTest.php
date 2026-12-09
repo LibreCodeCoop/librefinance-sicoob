@@ -92,6 +92,14 @@ final class SicoobProviderTest extends TestCase {
         $this->assertCount(3, $e);
     }
 
+    public function testReaderBoundToDifferentCurrencyDenied(): void {
+        $usd = new BankConnectionContext(1, 7, 'sicoob', 'USD', 'sicoob/space-1/account-7');
+        $p = new SicoobProvider(fn($c) => $this->reader($usd, [$this->resp('a', '2026-01-01')]));
+        $this->expectException(DomainException::class);
+        $this->expectExceptionMessage('bank_binding_scope_mismatch');
+        $p->fetch($this->ctx(), new DateTimeImmutable('2026-01-01'), new DateTimeImmutable('2026-01-02'));
+    }
+
     public function testUnavailableTransport(): void {
         $this->expectExceptionMessage('sicoob_transport_unavailable');
         (new SicoobProvider(fn($c) => $this->reader($c, [])))

@@ -67,6 +67,7 @@ final class SicoobProvider implements BankProviderInterface {
         if ($bound->spaceId !== $context->spaceId
             || $bound->bankAccountId !== $context->bankAccountId
             || $bound->providerId !== $context->providerId
+            || $bound->currency !== $context->currency
             || $bound->credentialReference !== $context->credentialReference) {
             throw new DomainException('bank_binding_scope_mismatch');
         }
