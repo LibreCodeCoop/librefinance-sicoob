@@ -7,7 +7,15 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 Optional read-only Sicoob statement connector for LibreFinance.
 
-**Development bootstrap:** no provider registered, no import or synchronization, not for production.
+**Status:** registers provider `sicoob` through `RegisterBankProvidersEvent`. No reader or credential is configured, so `fetch()` fails closed (`sicoob_reader_unavailable`). No live bank requests, synchronization, payments, Pix or posting. Not for production.
+
+## Contract for later authorized synchronization
+
+- A scheduled worker supplies, per `BankConnectionContext`, a `SicoobStatementReader` bound to exactly that space, account, provider and credential reference (mismatch: `bank_binding_scope_mismatch`). Secrets stay inside the reader's transport.
+- Windows are date-only, at most 35 days, split at month boundaries. Any rejected row, row outside its window, or duplicate ID fails the whole fetch; transport errors surface as `sicoob_transport_unavailable`.
+- Entries keep the bank `transactionId`; amounts are exact BRL minor units (credit positive, debit negative).
+- Mapping and window logic are adapted from LibreCodeCoop/banking-connectors@c124079e3280f21afe2320b0e09765030a350bb6 (AGPL-3.0-or-later).
+- Installed checks: `php tests/integration.php` (app enabled) and `php tests/integration.php disabled` (after the coordinator disables the app); the script never changes enablement.
 
 ## Architecture
 
