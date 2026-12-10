@@ -15,6 +15,7 @@ Optional read-only Sicoob statement connector for LibreFinance.
 - Windows are date-only, at most 35 days, split at month boundaries. Any rejected row, row outside its window, or duplicate ID fails the whole fetch; transport errors surface as `sicoob_transport_unavailable`.
 - Entries keep the bank `transactionId`; amounts are exact BRL minor units (credit positive, debit negative).
 - Mapping and window logic are adapted from LibreCodeCoop/banking-connectors@c124079e3280f21afe2320b0e09765030a350bb6 (AGPL-3.0-or-later).
+- Optional transport (`SicoobOAuthStatementReader::forContext()`, OAuth2 `cco_consulta` + mTLS, production hosts only) is documented in [docs/TRANSPORT.md](docs/TRANSPORT.md), including unavailable contracts and qualification prerequisites. It is not wired into the registered provider; automated tests use synthetic fixtures only.
 - Installed checks: `php tests/integration.php` (app enabled) and `php tests/integration.php disabled` (after the coordinator disables the app); the script never changes enablement.
 
 ## Architecture
