@@ -41,6 +41,13 @@ final class SicoobStatementMapperTest extends TestCase {
             array_column($r['rejected'], 'reason'));
     }
 
+    public function testNulByteInDateIsRejectedNotThrown(): void {
+        $r = (new SicoobStatementMapper())->map(['resultado' => ['transacoes' => [
+            $this->row(['data' => "2026-02-28\0"]), $this->row(['transactionId' => 'x2'])]]]);
+        $this->assertCount(1, $r['entries']);
+        $this->assertSame([['index' => 0, 'reason' => 'invalid_date']], $r['rejected']);
+    }
+
     public function testMissingListThrows(): void {
         $this->expectException(InvalidArgumentException::class);
         (new SicoobStatementMapper())->map(['resultado' => []]);

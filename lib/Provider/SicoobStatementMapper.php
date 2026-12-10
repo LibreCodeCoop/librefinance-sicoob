@@ -76,7 +76,8 @@ final class SicoobStatementMapper {
     }
 
     private static function parseDate(mixed $input): string {
-        if (!is_string($input)) {
+        // NUL bytes make createFromFormat() throw ValueError, not a rejection.
+        if (!is_string($input) || str_contains($input, "\0")) {
             throw new InvalidArgumentException('invalid_date');
         }
         foreach ([
