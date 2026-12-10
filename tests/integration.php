@@ -214,6 +214,33 @@ $off = 86400 * 40;
 $check($throws(static fn() => $held->read(2026, 1, 1, 2), 'bank_mtls_certificate_expired') && count($log) === 4,
     'certificate expiring while held blocks further requests');
 
+// One credential generation per reader: replaced or renewed files never mix with the old token/identity/expiry.
+$good3 = $pair(60, 'synthetic-pass-3');
+$write(1, 10, '12345', $good1);
+$ctx10 = new BankConnectionContext(1, 10, 'sicoob', 'BRL', 'sicoob/space-1/account-10');
+$dir10 = $tmp . '/secrets/sicoob/space-1/account-10';
+$put = static function (array $p) use ($dir10): void {
+    foreach (['client.pem' => $p['cert'], 'client-key.pem' => $p['key'], 'client-key-password' => $p['pw']] as $n => $c) {
+        file_put_contents("$dir10/$n", $c);
+        chmod("$dir10/$n", 0600);
+    }
+};
+$log = [];
+$gen = $readerFor($ctx10, '12345', $env, $exchange([$tokenOk, $emptyOk, $tokenOk, $emptyOk], $log));
+$gen->read(2026, 1, 1, 2);
+$check(count($log) === 2, 'generation A reader works before any replacement');
+$put($good3);
+$check($throws(static fn() => $gen->read(2026, 1, 1, 2), 'bank_credential_generation_changed') && count($log) === 2,
+    'replaced credential files fail closed without sending the new material with the old token');
+$put($good1);
+$check($throws(static fn() => $gen->read(2026, 1, 1, 2), 'bank_credential_generation_changed') && count($log) === 2,
+    'a revoked reader stays revoked even if the original files return');
+$put($good3);
+$log2 = [];
+$renewed = $readerFor($ctx10, '12345', $env, $exchange([$tokenOk, $emptyOk], $log2), $future(40));
+$renewed->read(2026, 1, 1, 2);
+$check(count($log2) === 2, 'a fresh, fully verified reader accepts the renewed generation and its later expiry');
+
 // Errors, partial statements and invalid TLS never fabricate success or completeness.
 $log = [];
 $script = [$tokenOk, ['status' => 429, 'body' => 'SECRET-BODY', 'retry_after' => '30']];

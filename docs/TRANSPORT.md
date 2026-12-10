@@ -17,6 +17,9 @@ Reused, with provenance headers in each file, from LibreCodeCoop/banking-connect
 Environment (deployment, not app settings): `LIBREFINANCE_SICOOB_SECRETS_DIR` (absolute), `LIBREFINANCE_SICOOB_AUTH_URL`, `LIBREFINANCE_SICOOB_API_URL`.
 Files under `<root>/sicoob/space-{S}/account-{A}/`: `client-id`, `account-number`, `client.pem`, `client-key.pem`, `client-key-password` (mode 0600, no symlinks). The reference must equal the `BankConnectionContext` reference exactly. Absent, mismatched, expired, mismatching key/cert or wrong account number all fail closed.
 
+## Credential generation
+A reader pins one verified generation: a SHA-256 fingerprint of `client-id`, `account-number`, `client.pem`, `client-key.pem` and `client-key-password`, taken around a double verification. It is rechecked before the reader's expiry gate and immediately before every outgoing request (token and statement). Any change fails closed with `bank_credential_generation_changed`, permanently for that reader; a renewal needs a new `forContext()` build with full verification (which also moves the expiry gate). Residual risk: a swap in the instant between the last check and the transport opening the files cannot be excluded while the transport reads TLS material by path (curl is given file paths). The secrets directory must be writable only by the provisioning process.
+
 ## Not available / not implemented
 - Sandbox mode (the reference uses a manually supplied token file), Pix enrichment (`pix.read`), payments and any write: not carried over.
 - The CredentialVault `RenderedSecretFiles` of the reference is not a dependency; an equivalent local scope check is used. A real vault/worker that builds `SicoobOAuthStatementReader::forContext()` is not part of this app, and the registered provider still has no reader (fails closed).

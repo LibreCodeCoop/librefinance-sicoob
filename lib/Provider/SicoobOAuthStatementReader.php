@@ -18,6 +18,14 @@ use OCA\LibreFinance\Domain\Banking\Providers\BankConnectionContext;
 /**
  * Read-only reader bound to one authorized context. Built only by a scheduled
  * worker; fails closed when credentials, scope or the mTLS pair are not valid.
+ *
+ * A reader holds exactly one verified credential generation: a fingerprint of the
+ * identity, certificate, key and password files taken at verification. It is
+ * rechecked before the reader's own expiry gate and immediately before every
+ * outgoing request (token and statement). Any change fails closed, permanently
+ * for this reader; a renewed or replaced credential needs a new forContext() build
+ * with full verification. A file swapped in the instant between the final check
+ * and the transport reading it cannot be excluded without in-memory TLS material.
  */
 final class SicoobOAuthStatementReader implements SicoobStatementReader {
     private function __construct(
@@ -25,6 +33,7 @@ final class SicoobOAuthStatementReader implements SicoobStatementReader {
         private readonly SicoobHttpClient $client,
         private readonly int $validTo,
         private readonly ?Closure $clock,
+        private readonly Closure $assertGeneration,
     ) {
     }
 
@@ -40,8 +49,40 @@ final class SicoobOAuthStatementReader implements SicoobStatementReader {
         ?Closure $clock = null,
     ): self {
         $now = $clock !== null ? (int)$clock() : null;
-        $verified = (new SicoobCredentialResolver())->verify($context, $accountNumber, $environment, $now);
-        return new self($context, new SicoobHttpClient($verified['config'], $exchange, $clock), $verified['valid_to'], $clock);
+        $resolver = new SicoobCredentialResolver();
+        $verified = $resolver->verify($context, $accountNumber, $environment, $now);
+        $config = $verified['config'];
+        $fingerprint = self::fingerprint($config);
+        // Verify again around the fingerprint so the pinned generation is the verified one.
+        $again = $resolver->verify($context, $accountNumber, $environment, $now);
+        if ($again['valid_to'] !== $verified['valid_to'] || !hash_equals($fingerprint, self::fingerprint($config))) {
+            throw new DomainException('bank_credential_generation_changed');
+        }
+
+        $revoked = false;
+        $assert = static function () use ($config, $fingerprint, &$revoked): void {
+            if ($revoked || !hash_equals($fingerprint, self::fingerprint($config))) {
+                $revoked = true;
+                throw new DomainException('bank_credential_generation_changed');
+            }
+        };
+        $inner = $exchange ?? Closure::fromCallable(new SicoobTransport());
+        $guarded = static function (string $m, string $u, array $h, ?array $f, array $tls) use ($inner, $assert): array {
+            $assert();
+            return $inner($m, $u, $h, $f, $tls);
+        };
+        return new self($context, new SicoobHttpClient($config, $guarded, $clock), $verified['valid_to'], $clock, $assert);
+    }
+
+    /** @param array<string,string> $config */
+    private static function fingerprint(array $config): string {
+        $dir = dirname((string)($config['TLS_CERT_PATH'] ?? ''));
+        $parts = [];
+        foreach (['client-id', 'account-number', 'client.pem', 'client-key.pem', 'client-key-password'] as $name) {
+            $hash = is_file("$dir/$name") ? @hash_file('sha256', "$dir/$name") : false;
+            $parts[] = $name . ':' . ($hash === false ? 'missing' : $hash);
+        }
+        return hash('sha256', implode("\n", $parts));
     }
 
     public function boundContext(): BankConnectionContext {
@@ -49,6 +90,7 @@ final class SicoobOAuthStatementReader implements SicoobStatementReader {
     }
 
     public function read(int $year, int $month, int $startDay, int $endDay): array {
+        ($this->assertGeneration)();
         $now = $this->clock !== null ? (int)($this->clock)() : time();
         if ($now >= $this->validTo) {
             throw new DomainException('bank_mtls_certificate_expired');
