@@ -214,6 +214,24 @@ $off = 86400 * 40;
 $check($throws(static fn() => $held->read(2026, 1, 1, 2), 'bank_mtls_certificate_expired') && count($log) === 4,
     'certificate expiring while held blocks further requests');
 
+// Identity files changing between the two verifications must not leave a stale client id in the reader.
+$write(1, 11, '12345', $good1);
+$ctx11 = new BankConnectionContext(1, 11, 'sicoob', 'BRL', 'sicoob/space-1/account-11');
+$calls = 0;
+$swapClientId = static function () use (&$calls, $tmp): int {
+    if (++$calls === 2) {   // second call happens after the first verification and fingerprint
+        $f = $tmp . '/secrets/sicoob/space-1/account-11/client-id';
+        file_put_contents($f, 'other-client');
+        chmod($f, 0600);
+    }
+    return time();
+};
+$check($throws(static fn() => $readerFor($ctx11, '12345', $env, null, $swapClientId), 'bank_credential_generation_changed')
+    && $calls === 2, 'client id changed between verifications is rejected, not pinned with the stale value');
+$write(1, 12, '12345', $good1);
+$stable = $readerFor(new BankConnectionContext(1, 12, 'sicoob', 'BRL', 'sicoob/space-1/account-12'), '12345', $env, null);
+$check($stable->boundContext()->bankAccountId === 12, 'unchanged credentials still construct a reader');
+
 // One credential generation per reader: replaced or renewed files never mix with the old token/identity/expiry.
 $good3 = $pair(60, 'synthetic-pass-3');
 $write(1, 10, '12345', $good1);

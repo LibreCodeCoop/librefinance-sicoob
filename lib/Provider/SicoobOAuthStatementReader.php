@@ -53,9 +53,12 @@ final class SicoobOAuthStatementReader implements SicoobStatementReader {
         $verified = $resolver->verify($context, $accountNumber, $environment, $now);
         $config = $verified['config'];
         $fingerprint = self::fingerprint($config);
-        // Verify again around the fingerprint so the pinned generation is the verified one.
-        $again = $resolver->verify($context, $accountNumber, $environment, $now);
-        if ($again['valid_to'] !== $verified['valid_to'] || !hash_equals($fingerprint, self::fingerprint($config))) {
+        // Verify again after the fingerprint so the pinned generation is the verified one. The
+        // whole resolved configuration (client id, account number, paths, endpoints) must be
+        // identical, not only the file bytes: the retained $config is what the client will send.
+        $again = $resolver->verify($context, $accountNumber, $environment, $clock !== null ? (int)$clock() : null);
+        if ($again['config'] !== $config || $again['valid_to'] !== $verified['valid_to']
+            || !hash_equals($fingerprint, self::fingerprint($config))) {
             throw new DomainException('bank_credential_generation_changed');
         }
 
