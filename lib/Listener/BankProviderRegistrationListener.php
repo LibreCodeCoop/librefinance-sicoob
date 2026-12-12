@@ -8,6 +8,8 @@ declare(strict_types=1);
 namespace OCA\LibreFinanceSicoob\Listener;
 
 use OCA\LibreFinance\Domain\Banking\Providers\RegisterBankProvidersEvent;
+use OCA\LibreFinance\Domain\Banking\Providers\BankConnectionContext;
+use OCA\LibreFinanceSicoob\Provider\SicoobOAuthStatementReader;
 use OCA\LibreFinanceSicoob\Provider\SicoobProvider;
 use OCP\EventDispatcher\Event;
 use OCP\EventDispatcher\IEventListener;
@@ -18,8 +20,12 @@ final class BankProviderRegistrationListener implements IEventListener {
         if (!$event instanceof RegisterBankProvidersEvent) {
             return;
         }
-        // No reader is configured by this app: every fetch fails closed until an
-        // authorized synchronization worker supplies a scoped read-only reader.
-        $event->register(new SicoobProvider(static fn() => null));
+        // Reader per authorized context from the scoped OAuth2/mTLS resolver, bound to the
+        // operator-authorized providerAccountRef. Absent credentials, a null or foreign
+        // account reference and invalid windows fail closed with core provider codes.
+        $event->register(new SicoobProvider(
+            static fn(BankConnectionContext $context) => SicoobOAuthStatementReader::forAuthorizedContext($context),
+            true,
+        ));
     }
 }

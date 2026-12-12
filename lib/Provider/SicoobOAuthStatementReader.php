@@ -77,6 +77,41 @@ final class SicoobOAuthStatementReader implements SicoobStatementReader {
         return new self($context, new SicoobHttpClient($config, $guarded, $clock), $verified['valid_to'], $clock, $assert);
     }
 
+    /** @var ?Closure Test-only exchange replacement; only usable behind the CLI test guard. */
+    private static ?Closure $testExchange = null;
+
+    /**
+     * The seam is honored only in a CLI process that explicitly opted in through the environment
+     * (installed integration tests). A web request or a normal worker can never use it, so evidence
+     * of the native factory always comes from the authenticated SicoobTransport there.
+     */
+    private static function testSeamAllowed(): bool {
+        return PHP_SAPI === 'cli' && getenv('LIBREFINANCE_SICOOB_ALLOW_TEST_EXCHANGE') === '1';
+    }
+
+    /** Test seam: replaces only the exchange; host allowlist, mTLS and scope checks still run. */
+    public static function overrideExchangeForTests(?Closure $exchange): void {
+        if ($exchange !== null && !self::testSeamAllowed()) {
+            throw new \LogicException('test_exchange_not_allowed');
+        }
+        self::$testExchange = $exchange;
+    }
+
+    /**
+     * Native entry point: the account number is exclusively the operator-authorized
+     * providerAccountRef of the connection (compared with the provisioned secret,
+     * never inferred). A null reference (legacy connection) fails closed. Deployment
+     * environment supplies secrets root and trusted endpoints.
+     */
+    public static function forAuthorizedContext(BankConnectionContext $context): self {
+        $ref = $context->providerAccountRef;
+        if ($ref === null) {
+            throw new DomainException('bank_account_number_not_verified');
+        }
+        $exchange = self::testSeamAllowed() ? self::$testExchange : null;
+        return self::forContext($context, $ref, null, $exchange);
+    }
+
     /** @param array<string,string> $config */
     private static function fingerprint(array $config): string {
         $dir = dirname((string)($config['TLS_CERT_PATH'] ?? ''));
