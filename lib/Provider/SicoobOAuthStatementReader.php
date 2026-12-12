@@ -77,11 +77,23 @@ final class SicoobOAuthStatementReader implements SicoobStatementReader {
         return new self($context, new SicoobHttpClient($config, $guarded, $clock), $verified['valid_to'], $clock, $assert);
     }
 
-    /** @var ?Closure Test-only HTTP/TLS exchange replacement for installed tests; never set in production. */
+    /** @var ?Closure Test-only exchange replacement; only usable behind the CLI test guard. */
     private static ?Closure $testExchange = null;
+
+    /**
+     * The seam is honored only in a CLI process that explicitly opted in through the environment
+     * (installed integration tests). A web request or a normal worker can never use it, so evidence
+     * of the native factory always comes from the authenticated SicoobTransport there.
+     */
+    private static function testSeamAllowed(): bool {
+        return PHP_SAPI === 'cli' && getenv('LIBREFINANCE_SICOOB_ALLOW_TEST_EXCHANGE') === '1';
+    }
 
     /** Test seam: replaces only the exchange; host allowlist, mTLS and scope checks still run. */
     public static function overrideExchangeForTests(?Closure $exchange): void {
+        if ($exchange !== null && !self::testSeamAllowed()) {
+            throw new \LogicException('test_exchange_not_allowed');
+        }
         self::$testExchange = $exchange;
     }
 
@@ -96,7 +108,8 @@ final class SicoobOAuthStatementReader implements SicoobStatementReader {
         if ($ref === null) {
             throw new DomainException('bank_account_number_not_verified');
         }
-        return self::forContext($context, $ref, null, self::$testExchange);
+        $exchange = self::testSeamAllowed() ? self::$testExchange : null;
+        return self::forContext($context, $ref, null, $exchange);
     }
 
     /** @param array<string,string> $config */

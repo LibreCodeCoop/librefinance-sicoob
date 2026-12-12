@@ -65,13 +65,27 @@ final class SicoobProvider implements BankProviderInterface {
     public function __construct(private readonly Closure $readerResolver, private readonly bool $coreContract = false) {
     }
 
+    /** Closed codes of BankProviderInterface (provider codes and core compatibility codes). */
+    private const CLOSED_CODES = [
+        'sync_rate_limited', 'sync_access_rejected', 'sync_provider_unavailable', 'sync_binding_mismatch',
+        'sync_review_required', 'sync_reader_unavailable',
+        'sync_evidence_conflict', 'sync_result_invalid', 'sync_result_too_large', 'sync_result_out_of_window',
+        'sync_staging_unverified', 'sync_connection_inactive', 'sync_history_invalid', 'sync_provider_failed',
+        'sync_window_incomplete', 'sync_lease_held', 'sync_lease_stale',
+    ];
+
     /** Pure rule: closed core code for a provider-layer failure; nothing of the input is kept. */
     public static function coreFailureCode(Throwable $e): string {
         $code = $e->getMessage();
-        if ($e instanceof DomainException && str_starts_with($code, 'sync_')) {
+        if ($e instanceof DomainException && in_array($code, self::CLOSED_CODES, true)) {
             return $code;
         }
         return self::CORE_CODE_MAP[$code] ?? 'sync_provider_failed';
+    }
+
+    /** Exact whole-day instant: no time of day and no fraction of a second. */
+    private static function isMidnight(DateTimeImmutable $d): bool {
+        return $d->format('H:i:s.u') === '00:00:00.000000';
     }
 
     public function appId(): string {
@@ -94,7 +108,7 @@ final class SicoobProvider implements BankProviderInterface {
         if ($context->providerId !== self::PROVIDER_ID || $context->currency !== 'BRL') {
             throw new DomainException('bank_binding_scope_mismatch');
         }
-        if ($from->format('H:i:s') !== '00:00:00' || $through->format('H:i:s') !== '00:00:00') {
+        if (!self::isMidnight($from) || !self::isMidnight($through)) {
             throw new InvalidArgumentException('date_only_required');
         }
         // Single calendar-date convention: each endpoint's own wall-clock date
@@ -124,7 +138,7 @@ final class SicoobProvider implements BankProviderInterface {
                 // Legacy connection: ownership is never inferred.
                 throw new DomainException('sync_binding_mismatch');
             }
-            if ($from->format('H:i:s') !== '00:00:00' || $through->format('H:i:s') !== '00:00:00') {
+            if (!self::isMidnight($from) || !self::isMidnight($through)) {
                 throw new DomainException('sync_window_incomplete');
             }
             $utc = new \DateTimeZone('UTC');

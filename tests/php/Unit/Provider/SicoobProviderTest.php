@@ -207,6 +207,32 @@ final class SicoobProviderTest extends TestCase {
             ->fetch($this->refCtx(), $this->utc('2026-01-30'), $this->utc('2026-01-31'))));
     }
 
+    public function testCoreCodePassThroughIsExactMembershipOnly(): void {
+        foreach (['sync_x secret', 'sync_rate_limited ', 'sync_', 'sync_rate_limitedX'] as $leak) {
+            $this->assertSame('sync_provider_failed', $this->coreCode(fn() => (new SicoobProvider(
+                fn() => throw new DomainException($leak), true))
+                ->fetch($this->refCtx(), $this->utc('2026-01-30'), $this->utc('2026-01-31'))), $leak);
+        }
+        $this->assertSame('sync_rate_limited', $this->coreCode(fn() => (new SicoobProvider(
+            fn() => throw new DomainException('sync_rate_limited'), true))
+            ->fetch($this->refCtx(), $this->utc('2026-01-30'), $this->utc('2026-01-31'))));
+    }
+
+    public function testFractionalSecondEndpointsAreNotMidnight(): void {
+        $calls = [];
+        $frac = new DateTimeImmutable('2026-01-30T00:00:00.500000Z');
+        $p = $this->core([$this->resp('a', '2026-01-30')], $calls);
+        $this->assertSame('sync_window_incomplete',
+            $this->coreCode(fn() => $p->fetch($this->refCtx(), $frac, $this->utc('2026-01-31'))));
+        $this->assertSame('sync_window_incomplete',
+            $this->coreCode(fn() => $p->fetch($this->refCtx(), $this->utc('2026-01-30'), new DateTimeImmutable('2026-01-31T00:00:00.000001Z'))));
+        $this->assertSame([], $calls);
+        $this->assertCount(1, $this->core([$this->resp('a', '2026-01-30')], $calls)
+            ->fetch($this->refCtx(), $this->utc('2026-01-30'), $this->utc('2026-01-31')));
+        $this->expectException(\InvalidArgumentException::class);
+        (new SicoobProvider(fn($c) => $this->reader($c, [])))->fetch($this->ctx(), $frac, new DateTimeImmutable('2026-01-31'));
+    }
+
     public function testDefaultModeKeepsOriginalInclusiveBehavior(): void {
         $p = new SicoobProvider(fn($c) => $this->reader($c, [$this->resp('a', '2026-01-31')]));
         $this->assertCount(1, $p->fetch($this->ctx(), new DateTimeImmutable('2026-01-31'), new DateTimeImmutable('2026-01-31')));

@@ -309,6 +309,13 @@ $restoreEnv = static function () use ($previous): void {
 };
 register_shutdown_function($restoreEnv);
 
+// The test exchange seam is refused unless this CLI process explicitly opted in.
+putenv('LIBREFINANCE_SICOOB_ALLOW_TEST_EXCHANGE');
+$check($throws(static fn() => $OAuth::overrideExchangeForTests(static fn(): array => ['status' => 0, 'body' => null]), 'test_exchange_not_allowed'),
+    'test exchange seam is refused without the explicit CLI opt-in');
+putenv('LIBREFINANCE_SICOOB_ALLOW_TEST_EXCHANGE=1');
+register_shutdown_function(static fn() => putenv('LIBREFINANCE_SICOOB_ALLOW_TEST_EXCHANGE'));
+
 // Absent configuration, then a null reference: nothing is read and nothing is sent.
 $sent = [];
 $OAuth::overrideExchangeForTests(static function (...$args) use (&$sent): array {

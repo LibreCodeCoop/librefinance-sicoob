@@ -9,13 +9,15 @@ Optional read-only Sicoob statement connector for LibreFinance.
 
 **Status:** registers provider `sicoob` through `RegisterBankProvidersEvent` with a native reader built from the deployment's scoped OAuth2/mTLS credentials and the connection's authorized `providerAccountRef`. Without them `fetch()` fails closed with core codes (`sync_binding_mismatch`, `sync_reader_unavailable`). No payments, Pix or posting; automated tests never contact the bank. Not qualified against the real provider; see the qualification procedure in [docs/TRANSPORT.md](docs/TRANSPORT.md). Not for production.
 
-## Contract for later authorized synchronization
+## Contract with the core synchronization
 
-- A scheduled worker supplies, per `BankConnectionContext`, a `SicoobStatementReader` bound to exactly that space, account, provider and credential reference (mismatch: `bank_binding_scope_mismatch`). Secrets stay inside the reader's transport.
-- Windows are date-only, at most 35 days, split at month boundaries. Any rejected row, row outside its window, or duplicate ID fails the whole fetch; transport errors surface as `sicoob_transport_unavailable`.
+- The registered provider follows the core `BankProviderInterface` contract: the core passes a half-open window `[from, through)` of whole UTC days with no fraction of a second (anything else is `sync_window_incomplete`); the provider requests days `from` to `through - 1`. Failures are fresh `DomainException`s with an exact closed code (`sync_rate_limited`, `sync_access_rejected`, `sync_provider_unavailable`, `sync_binding_mismatch`, `sync_review_required`, `sync_reader_unavailable`, or a core code); anything else is `sync_provider_failed`.
+- The reader is built per connection by `SicoobOAuthStatementReader::forAuthorizedContext()` from the deployment's scoped OAuth2 `cco_consulta` + mTLS credentials and the operator-authorized `providerAccountRef` (null or different: `sync_binding_mismatch`). Secrets stay inside the reader's transport; the native path always uses `SicoobTransport` (a test-only exchange seam is refused outside an explicitly opted-in CLI test process).
+- Without core flag, `SicoobProvider` keeps its original inclusive-end behavior with raw codes (`bank_binding_scope_mismatch`, `sicoob_transport_unavailable`, ...), used by the unit tests.
+- Windows are date-only, at most 35 days, split at month boundaries. Any rejected row, row outside its window, or duplicate ID fails the whole fetch.
 - Entries keep the bank `transactionId`; amounts are exact BRL minor units (credit positive, debit negative).
 - Mapping and window logic are adapted from LibreCodeCoop/banking-connectors@c124079e3280f21afe2320b0e09765030a350bb6 (AGPL-3.0-or-later).
-- Optional transport (`SicoobOAuthStatementReader::forContext()`, OAuth2 `cco_consulta` + mTLS, production hosts only) is documented in [docs/TRANSPORT.md](docs/TRANSPORT.md), including unavailable contracts and qualification prerequisites. It is not wired into the registered provider; automated tests use synthetic fixtures only.
+- Transport details, the unverified provider facts and the separately authorized read-only qualification gate (required before any production use) are in [docs/TRANSPORT.md](docs/TRANSPORT.md); automated tests use synthetic fixtures only.
 - Installed checks: `php tests/integration.php` (app enabled) and `php tests/integration.php disabled` (after the coordinator disables the app); the script never changes enablement.
 
 ## Architecture
