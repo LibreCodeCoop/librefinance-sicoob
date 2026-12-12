@@ -60,8 +60,12 @@ $check($provider->appId() === 'librefinance_sicoob' && $provider->id() === 'sico
 $ctx = new BankConnectionContext(1, 7, 'sicoob', 'BRL', 'sicoob/space-1/account-7');
 $from = new DateTimeImmutable('2026-01-30');
 $through = new DateTimeImmutable('2026-02-02');
-$check($throws(static fn() => $provider->fetch($ctx, $from, $through), 'sicoob_reader_unavailable'),
-    'registered provider fails closed without scoped reader');
+// Superseded by the verified core contract: the registered provider now has a native reader
+// resolver; a legacy context without an authorized providerAccountRef fails closed.
+$check($throws(static fn() => $provider->fetch($ctx, $from, $through), 'sync_binding_mismatch'),
+    'registered provider fails closed for a null provider account reference');
+$check($throws(static fn() => (new SicoobProvider(static fn() => null))->fetch($ctx, $from, $through), 'sicoob_reader_unavailable'),
+    'provider without a reader fails closed (original behavior kept)');
 
 $reader = static fn(BankConnectionContext $bound, array $responses) => new class($bound, $responses) implements SicoobStatementReader {
     public int $calls = 0;
@@ -286,4 +290,309 @@ $check($transport('GET', 'https://api.sicoob.com.br/x', [], null, [
     'TLS_CERT_PATH' => $tmp . '/missing.pem', 'TLS_KEY_PATH' => $tmp . '/missing-key.pem', 'TLS_KEY_PASSWORD_FILE' => $tmp . '/missing-pw',
 ])['status'] === 0, 'real transport refuses to send without verified mTLS files (no request made)');
 
+// ---- Registered (real event dispatch) provider under the core half-open contract, synthetic transport ----
+$OAuth = \OCA\LibreFinanceSicoob\Provider\SicoobOAuthStatementReader::class;
+$ctxRef = static fn(int $space, int $acct, ?string $ref, string $cur = 'BRL') => new BankConnectionContext(
+    $space, $acct, 'sicoob', $cur, "sicoob/space-$space/account-$acct", $ref);
+$utc = static fn(string $d) => new DateTimeImmutable($d . ' 00:00:00', new DateTimeZone('UTC'));
+$winFrom = $utc('2026-01-30');
+$winThrough = $utc('2026-02-02');           // exclusive: last requested day is 2026-02-01
+
+$previous = [];
+foreach ($env as $k => $_) {
+    $previous[$k] = getenv($k);
+}
+$restoreEnv = static function () use ($previous): void {
+    foreach ($previous as $k => $v) {
+        putenv($v === false ? $k : "$k=$v");
+    }
+};
+register_shutdown_function($restoreEnv);
+
+// Absent configuration, then a null reference: nothing is read and nothing is sent.
+$sent = [];
+$OAuth::overrideExchangeForTests(static function (...$args) use (&$sent): array {
+    $sent[] = $args;
+    return ['status' => 0, 'body' => null];
+});
+foreach ($env as $k => $_) {
+    putenv($k);
+}
+$check($throws(static fn() => $provider->fetch($ctxRef(1, 7, '12345'), $winFrom, $winThrough), 'sync_reader_unavailable')
+    && $sent === [], 'registered provider: absent deployment configuration is sync_reader_unavailable, nothing sent');
+foreach ($env as $k => $v) {
+    putenv("$k=$v");
+}
+$check($throws(static fn() => $provider->fetch($ctxRef(1, 7, null), $winFrom, $winThrough), 'sync_binding_mismatch')
+    && $sent === [], 'registered provider: null account reference denied before any request');
+$check($throws(static fn() => $provider->fetch($ctxRef(1, 7, '99999'), $winFrom, $winThrough), 'sync_binding_mismatch')
+    && $sent === [], 'registered provider: foreign account reference denied before any request');
+$check($throws(static fn() => $provider->fetch($ctxRef(1, 55, '12345'), $winFrom, $winThrough), 'sync_reader_unavailable')
+    && $sent === [], 'registered provider: unprovisioned account has no credentials');
+$check($throws(static fn() => $provider->fetch($ctxRef(1, 7, '12345', 'USD'), $winFrom, $winThrough), 'sync_binding_mismatch')
+    && $sent === [], 'registered provider: non-BRL context denied');
+$check($throws(static fn() => $provider->fetch($ctxRef(1, 7, '12345'), $winFrom, $winFrom), 'sync_window_incomplete')
+    && $throws(static fn() => $provider->fetch($ctxRef(1, 7, '12345'), $winThrough, $winFrom), 'sync_window_incomplete')
+    && $sent === [], 'registered provider: empty and inverted windows denied');
+
+// Positive: half-open window, only days before `through` are requested; mixed month boundary.
+$sent = [];
+$script = [$tokenOk, $json(['resultado' => ['transacoes' => [$row('s1', '2026-01-31', 'C', '1.234,56')]]]),
+    $json(['resultado' => ['transacoes' => [$row('s2', '2026-02-01', 'D', '0,05')]]])];
+$OAuth::overrideExchangeForTests(static function (string $m, string $u, array $h, ?array $f, array $tls) use (&$sent, &$script): array {
+    $sent[] = ['m' => $m, 'u' => $u, 'f' => $f];
+    return array_shift($script) ?? ['status' => 0, 'body' => null];
+});
+$entries = $provider->fetch($ctxRef(1, 7, '12345'), $winFrom, $winThrough);
+$check(count($entries) === 2 && $entries[0]->amountMinor === 123456 && $entries[1]->amountMinor === -5
+    && $entries[0]->externalId === 's1' && $entries[1]->date === '2026-02-01', 'registered provider: exact synthetic entries for the half-open window');
+$check(count($sent) === 3 && $sent[0]['f']['scope'] === 'cco_consulta'
+    && str_contains($sent[1]['u'], '/extrato/1/2026?diaInicial=30&diaFinal=31&numeroContaCorrente=12345')
+    && str_contains($sent[2]['u'], '/extrato/2/2026?diaInicial=1&diaFinal=1&numeroContaCorrente=12345')
+    && !str_contains($sent[2]['u'], 'diaFinal=2'), 'registered provider: through day excluded; read-only token and GET only');
+$check(array_unique(array_map(static fn(array $r): string => $r['m'], array_slice($sent, 1))) === ['GET'],
+    'registered provider: no outgoing operation other than statement GET');
+
+// Failure mapping through the registered provider (no chaining, no provider text).
+foreach ([[429, 'sync_rate_limited'], [403, 'sync_access_rejected'], [401, 'sync_access_rejected'], [503, 'sync_provider_unavailable']] as [$status, $code]) {
+    $script = $status === 401 ? [$tokenOk, ['status' => 401, 'body' => 'SECRET'], $tokenOk, ['status' => 401, 'body' => 'SECRET']]
+        : [$tokenOk, ['status' => $status, 'body' => 'SECRET', 'retry_after' => '5']];
+    try {
+        $provider->fetch($ctxRef(1, 7, '12345'), $winFrom, $winFrom->modify('+1 day'));
+        $check(false, "status $status must fail");
+    } catch (Throwable $e) {
+        $check($e instanceof DomainException && $e->getMessage() === $code && $e->getPrevious() === null,
+            "registered provider: HTTP $status is exactly $code, unchained");
+    }
+}
+$OAuth::overrideExchangeForTests(null);
+
+// ---- Installed core synchronization with a self-provisioned synthetic scope ----
+// Only the disposable installed integration environment has this harness and
+// the synthetic credentials. No external request and no direct core table writes.
+require_once dirname(__DIR__, 2) . '/librefinance/tests/integration/TestHarness.php';
+$fixture = new \LibreFinance\Tests\Integration\TestHarness();
+$syncUid = 'lfmaintestA';
+$space = $fixture->check('Sicoob: create synthetic sync space', $syncUid, 'POST', '/spaces',
+    ['name' => 'Synthetic Sicoob ' . bin2hex(random_bytes(6)), 'kind' => 'personal', 'currency' => 'BRL'], 201);
+$syncSpace = (int)$space['id'];
+$chart = $fixture->check('Sicoob: read synthetic bank account', $syncUid, 'GET', '/spaces/' . $syncSpace . '/accounts', null, 200);
+$codes = array_column($chart['accounts'], 'id', 'code');
+$syncAccount = (int)($codes['1000'] ?? 0);
+$check($syncSpace > 0 && $syncAccount > 0, 'installed sync: native synthetic BRL bank scope created');
+$syncPass = false;
+if ($syncSpace > 0 && $syncAccount > 0 && $syncUid !== '') {
+    $B = 'OCA\\LibreFinance\\Domain\\Banking\\';
+    $conns = Server::get($B . 'BankConnectionService');
+    $sync = Server::get($B . 'BankSynchronizationService');
+    $checkpoints = Server::get($B . 'BankSyncCheckpointService');
+    $ingestion = Server::get($B . 'ProviderStatementIngestionService');
+    $user = Server::get(\OCP\IUserManager::class)->get($syncUid);
+    $check($user !== null, 'installed sync: synthetic user exists');
+    Server::get(\OCP\IUserSession::class)->setUser($user);
+
+    $ref = "sicoob/space-$syncSpace/account-$syncAccount";
+    $write($syncSpace, $syncAccount, '12345', $good1);
+    $created = $conns->create($syncSpace, $syncAccount, 'sicoob', 'BRL', $ref, '12345');
+    $connId = (int)$created['id'];
+    $check($created['status'] === 'active' && $created['providerAccountBound'] === true
+        && !array_key_exists('providerAccountRef', $created) && ($created['providerAccountMask'] ?? null) !== '12345'
+        && str_starts_with((string)($created['providerAccountMask'] ?? ''), '*'), 'installed sync: connection bound to authorized account, reference masked');
+    $check($throws(static fn() => $conns->create($syncSpace, $syncAccount, 'sicoob', 'BRL', $ref, '12345'), 'connection_duplicate_active'),
+        'installed sync: duplicate active connection denied');
+    $ctxInstalled = $conns->executionContext($syncSpace, $connId);
+    $check($ctxInstalled !== null && $ctxInstalled->providerAccountRef === '12345', 'installed sync: execution context carries the authorized reference');
+
+    // Synthetic statement served by a controlled fake transport (no bank request).
+    $today = intdiv(time(), 86400) * 86400;
+    $dayStr = static fn(int $back): string => gmdate('Y-m-d', $today - $back * 86400);
+    $data = [
+        $dayStr(3) => [$row('inst-1', $dayStr(3), 'C', '100,00')],
+        $dayStr(2) => [$row('inst-2', $dayStr(2), 'D', '30,00')],
+        $dayStr(1) => [$row('inst-3', $dayStr(1), 'C', '5,50')],
+    ];
+    $expectedBalance = 10000 - 3000 + 550;
+    $mode = 'fail429';
+    $requests = [];
+    $OAuth::overrideExchangeForTests(static function (string $m, string $u, array $h, ?array $f, array $tls) use (&$requests, &$mode, &$data): array {
+        $requests[] = ['m' => $m, 'u' => $u];
+        if ($m === 'POST') {
+            return ['status' => 200, 'body' => '{"access_token":"synthetic-token","expires_in":60}'];
+        }
+        if ($mode === 'fail429') {
+            return ['status' => 429, 'body' => 'SECRET', 'retry_after' => '5'];
+        }
+        preg_match('#/extrato/(\d+)/(\d+)\?#', $u, $p);
+        parse_str((string)parse_url($u, PHP_URL_QUERY), $q);
+        $rows = [];
+        for ($d = (int)$q['diaInicial']; $d <= (int)$q['diaFinal']; $d++) {
+            $key = sprintf('%04d-%02d-%02d', (int)$p[2], (int)$p[1], $d);
+            foreach ($data[$key] ?? [] as $r) {
+                $rows[] = $r;
+            }
+        }
+        return ['status' => 200, 'body' => json_encode(['resultado' => ['transacoes' => $rows]])];
+    });
+
+    // Failed window: closed code, no checkpoint advance, nothing recorded as an empty window.
+    $before = $checkpoints->status($syncSpace, $connId);
+    $check($before['windowEnd'] === null && $before['revision'] === 0 && !$before['leased'], 'installed sync: new connection has no completed checkpoint');
+    $check($throws(static fn() => $sync->run($syncSpace, $connId, null, 3), 'sync_rate_limited'), 'installed sync: provider throttling surfaces as sync_rate_limited');
+    $after = $checkpoints->resumePoint($syncSpace, $connId);
+    $failed = $checkpoints->status($syncSpace, $connId);
+    $check($after === null && $failed['windowEnd'] === null && $failed['revision'] === $before['revision'] && !$failed['leased'], 'installed sync: failed window does not advance the checkpoint');
+
+    // Historical window completes; checkpoint reaches the last completed UTC day.
+    $mode = 'ok';
+    $requests = [];
+    $run = $sync->run($syncSpace, $connId, null, 3);
+    $check($run['status'] === 'completed' && $run['windowStart'] === $today - 3 * 86400 && $run['windowEnd'] === $today
+        && $run['entries'] === 3 && $run['created'] === 3 && $run['skipped'] === 0 && $run['hasMore'] === false,
+        'installed sync: historical window stages exactly the three synthetic entries as pending evidence');
+    $check($checkpoints->resumePoint($syncSpace, $connId) === $today, 'installed sync: checkpoint advanced to the end of the window');
+    $check(count($requests) > 0
+        && array_diff(array_unique(array_map(static fn(array $r): string => $r['m'], $requests)), ['POST', 'GET']) === [],
+        'installed sync: only token POST and statement GET were issued');
+    $check(array_reduce($requests, static fn(bool $ok, array $r): bool => $ok && (str_starts_with($r['u'], 'https://api.sicoob.com.br/')
+        || str_starts_with($r['u'], 'https://auth.sicoob.com.br/')), true), 'installed sync: only trusted hosts addressed, no arbitrary URL');
+    $check(array_reduce($requests, static fn(bool $ok, array $r): bool => $ok && !str_contains($r['u'], '/pix') && !str_contains($r['u'], 'pagamento'), true),
+        'installed sync: no payment, Pix or transfer endpoint');
+
+    // Independent balance comparison of the entries the registered provider returns for the same window.
+    $win = $checkpoints->resumePoint($syncSpace, $connId);
+    $fetched = $provider->fetch($ctxInstalled, (new DateTimeImmutable('@' . ($today - 3 * 86400)))->setTimezone(new DateTimeZone('UTC')),
+        (new DateTimeImmutable('@' . $today))->setTimezone(new DateTimeZone('UTC')));
+    $sum = 0;
+    foreach ($fetched as $e) {
+        $sum += $e->amountMinor;
+    }
+    $check($sum === $expectedBalance && $win === $today, 'installed sync: independently expected balance equals sum of retrieved evidence');
+
+    // Incremental: nothing new to retrieve, no new request for an already completed window.
+    $requests = [];
+    $inc = $sync->run($syncSpace, $connId, null, 3);
+    $check($inc['status'] === 'up_to_date' && $inc['created'] === 0 && $requests === [], 'installed sync: incremental run is up to date and sends nothing');
+
+    // Replay and deduplication of the same window through the core ingestion.
+    $list = $fetched;
+    usort($list, static fn($a, $b): int => strcmp($a->externalId, $b->externalId));
+    $key = $sync::batchKey($connId, $today - 3 * 86400, $today);
+    $replay = $ingestion->accept($syncSpace, $connId, $key, $list, 'BRL');
+    $check((int)$replay['created'] === 0 && (int)$replay['skipped'] === 3 && (int)$replay['entries'] === 3,
+        'installed sync: replay of the window is idempotent, entries deduplicated');
+
+    // Staging fidelity without a read API: a changed amount under the same identity conflicts, and the staged set is unchanged.
+    $altered = $list;
+    $altered[0] = new \OCA\LibreFinance\Domain\Banking\Providers\BankStatementEntry($list[0]->externalId, $list[0]->date,
+        $list[0]->amountMinor + 1, $list[0]->description);
+    $conflictCode = null;
+    try {
+        $ingestion->accept($syncSpace, $connId, $key, $altered, 'BRL');
+    } catch (DomainException $e) {
+        $conflictCode = $e->getMessage();
+    }
+    $check(in_array($conflictCode, ['bank_import_conflict', 'provider_batch_conflict', 'invalid_import_transaction', 'invalid_import_batch'], true),
+        'installed sync: a changed amount for a staged identity is rejected as a conflict');
+    $again = $ingestion->accept($syncSpace, $connId, $key, $list, 'BRL');
+    $check((int)$again['created'] === 0 && (int)$again['skipped'] === 3 && (int)$again['entries'] === 3
+        && $checkpoints->resumePoint($syncSpace, $connId) === $today,
+        'installed sync: staged evidence and checkpoint are unchanged after the rejected batch');
+
+    // Denied foreign scope and lifecycle.
+    $foreignSpace = $syncSpace + 1000000;
+    $check($throws(static fn() => $sync->run($foreignSpace, $connId), 'connection_not_found'), 'installed sync: foreign workspace cannot run this connection');
+    // The capability gate precedes the lookup, so any refusal (capability or connection_not_found) is a denial.
+    $triggerDenied = false;
+    try {
+        $conns->requireSyncTrigger($foreignSpace, $connId);
+    } catch (Throwable) {
+        $triggerDenied = true;
+    }
+    $check($triggerDenied, 'installed sync: foreign workspace cannot trigger');
+    $paused = $conns->pause($syncSpace, $connId, (int)$created['version']);
+    $check($throws(static fn() => $sync->run($syncSpace, $connId), 'sync_connection_inactive'), 'installed sync: paused connection does not run');
+
+    // Revoke frees the live binding; the secrets live in the temporary folder.
+    $conns->revoke($syncSpace, $connId, (int)$paused['version']);
+
+    // Bounded incremental retrieval: a fresh connection on the same account (new checkpoint) with a ~40 day history.
+    // First run is capped at 31 days (hasMore); the second starts exactly at the stored checkpoint end.
+    $created2 = $conns->create($syncSpace, $syncAccount, 'sicoob', 'BRL', $ref, '12345');
+    $conn2 = (int)$created2['id'];
+    $check($conn2 !== $connId, 'installed sync: revoked connection is replaced by a new one with its own checkpoint');
+    $ctx2 = $conns->executionContext($syncSpace, $conn2);
+    $check($ctx2 !== null, 'installed sync: second connection has an execution context');
+    $data = [
+        $dayStr(35) => [$row('inc-1', $dayStr(35), 'C', '200,00')],
+        $dayStr(5) => [$row('inc-2', $dayStr(5), 'D', '50,00'), $row('inc-3', $dayStr(5), 'C', '1,25')],
+    ];
+    $mode = 'ok';
+    $requests = [];
+    $w1 = $sync->run($syncSpace, $conn2, null, 40);
+    $check($w1['status'] === 'completed' && $w1['hasMore'] === true && $w1['windowStart'] === $today - 40 * 86400
+        && $w1['windowEnd'] - $w1['windowStart'] === 31 * 86400 && $w1['entries'] === 1 && $w1['created'] === 1,
+        'installed sync: first historical window is capped at 31 days with hasMore and stages only its own entry');
+    $check($checkpoints->resumePoint($syncSpace, $conn2) === $w1['windowEnd'], 'installed sync: checkpoint equals the end of the capped window');
+    $dayOf = static function (string $u): array {
+        preg_match('#/extrato/(\d+)/(\d+)\?#', $u, $p);
+        parse_str((string)parse_url($u, PHP_URL_QUERY), $q);
+        return [sprintf('%04d-%02d-%02d', (int)$p[2], (int)$p[1], (int)$q['diaInicial']),
+            sprintf('%04d-%02d-%02d', (int)$p[2], (int)$p[1], (int)$q['diaFinal'])];
+    };
+    $gets = array_values(array_filter($requests, static fn(array $r): bool => $r['m'] === 'GET'));
+    $firstDay = gmdate('Y-m-d', $w1['windowStart']);
+    $lastDay = gmdate('Y-m-d', $w1['windowEnd'] - 86400);
+    $check($gets !== [] && array_reduce($gets, static fn(bool $ok, array $r): bool => $ok
+        && $dayOf($r['u'])[0] >= $firstDay && $dayOf($r['u'])[1] <= $lastDay, true),
+        'installed sync: first window requests only days inside [start, end)');
+    $requests = [];
+    $w2 = $sync->run($syncSpace, $conn2, null, 40);
+    $check($w2['status'] === 'completed' && $w2['hasMore'] === false && $w2['windowStart'] === $w1['windowEnd']
+        && $w2['windowEnd'] === $today && $w2['entries'] === 2 && $w2['created'] === 2 && $w2['skipped'] === 0,
+        'installed sync: incremental window starts at the stored checkpoint end and stages only the new entries');
+    $check($checkpoints->resumePoint($syncSpace, $conn2) === $today, 'installed sync: incremental window advances the checkpoint to today');
+    $gets2 = array_values(array_filter($requests, static fn(array $r): bool => $r['m'] === 'GET'));
+    $startDay2 = gmdate('Y-m-d', $w2['windowStart']);
+    $lastDay2 = gmdate('Y-m-d', $today - 86400);
+    $check($gets2 !== [] && array_reduce($gets2, static fn(bool $ok, array $r): bool => $ok
+        && $dayOf($r['u'])[0] >= $startDay2 && $dayOf($r['u'])[1] <= $lastDay2, true),
+        'installed sync: incremental window never re-requests days before the checkpoint or the through day');
+    $requests = [];
+    $w3 = $sync->run($syncSpace, $conn2, null, 40);
+    $check($w3['status'] === 'up_to_date' && $requests === [], 'installed sync: completed incremental history is up to date and sends nothing');
+
+    // The provider's own bound (35 days) is enforced through the registered provider.
+    $utcAt = static fn(int $ts): DateTimeImmutable => (new DateTimeImmutable('@' . $ts))->setTimezone(new DateTimeZone('UTC'));
+    $requests = [];
+    $check($throws(static fn() => $provider->fetch($ctx2, $utcAt($today - 40 * 86400), $utcAt($today)), 'sync_window_incomplete')
+        && $requests === [], 'installed sync: provider refuses a window over 35 days before any request');
+
+    $conns->revoke($syncSpace, $conn2, (int)$created2['version']);
+    $OAuth::overrideExchangeForTests(null);
+    $syncPass = true;
+}
+
+if ($syncPass) {
+    echo "LF_SICOOB_INSTALLED_SYNC_PASS\n";
+} else {
+    fwrite(STDERR, "NOTICE: installed core synchronization not executed (LF_SICOOB_SYNC_SPACE_ID/ACCOUNT_ID/UID not provisioned); "
+        . "LF_SICOOB_INSTALLED_SYNC_PASS is therefore NOT emitted\n");
+    // Evidence for the missing fixture boundary: public methods of the installed core, read via reflection only.
+    foreach (['OCA\\LibreFinance\\PublicAPI\\FinanceApi', 'OCA\\LibreFinance\\Domain\\Banking\\BankSyncCheckpointService',
+        'OCA\\LibreFinance\\Domain\\Banking\\ProviderStatementIngestionService'] as $cls) {
+        if (!class_exists($cls)) {
+            fwrite(STDERR, "NOTICE: $cls not found\n");
+            continue;
+        }
+        $names = [];
+        foreach ((new ReflectionClass($cls))->getMethods(ReflectionMethod::IS_PUBLIC) as $m) {
+            if (!$m->isConstructor() && !$m->isStatic()) {
+                $names[] = $m->getName() . '(' . implode(', ', array_map(
+                    static fn(ReflectionParameter $p): string => ($p->getType() ? $p->getType() . ' ' : '') . '$' . $p->getName(),
+                    $m->getParameters())) . ')';
+            }
+        }
+        fwrite(STDERR, "NOTICE: $cls public API: " . implode('; ', $names) . "\n");
+    }
+}
 echo "ALL CHECKS PASSED: $passed\n";

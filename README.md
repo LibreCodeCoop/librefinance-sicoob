@@ -7,7 +7,7 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 Optional read-only Sicoob statement connector for LibreFinance.
 
-**Status:** registers provider `sicoob` through `RegisterBankProvidersEvent`. No reader or credential is configured, so `fetch()` fails closed (`sicoob_reader_unavailable`). No live bank requests, synchronization, payments, Pix or posting. Not for production.
+**Status:** registers provider `sicoob` through `RegisterBankProvidersEvent` with a native reader built from the deployment's scoped OAuth2/mTLS credentials and the connection's authorized `providerAccountRef`. Without them `fetch()` fails closed with core codes (`sync_binding_mismatch`, `sync_reader_unavailable`). No payments, Pix or posting; automated tests never contact the bank. Not qualified against the real provider; see the qualification procedure in [docs/TRANSPORT.md](docs/TRANSPORT.md). Not for production.
 
 ## Contract for later authorized synchronization
 

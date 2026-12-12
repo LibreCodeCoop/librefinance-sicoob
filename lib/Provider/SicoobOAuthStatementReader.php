@@ -77,6 +77,28 @@ final class SicoobOAuthStatementReader implements SicoobStatementReader {
         return new self($context, new SicoobHttpClient($config, $guarded, $clock), $verified['valid_to'], $clock, $assert);
     }
 
+    /** @var ?Closure Test-only HTTP/TLS exchange replacement for installed tests; never set in production. */
+    private static ?Closure $testExchange = null;
+
+    /** Test seam: replaces only the exchange; host allowlist, mTLS and scope checks still run. */
+    public static function overrideExchangeForTests(?Closure $exchange): void {
+        self::$testExchange = $exchange;
+    }
+
+    /**
+     * Native entry point: the account number is exclusively the operator-authorized
+     * providerAccountRef of the connection (compared with the provisioned secret,
+     * never inferred). A null reference (legacy connection) fails closed. Deployment
+     * environment supplies secrets root and trusted endpoints.
+     */
+    public static function forAuthorizedContext(BankConnectionContext $context): self {
+        $ref = $context->providerAccountRef;
+        if ($ref === null) {
+            throw new DomainException('bank_account_number_not_verified');
+        }
+        return self::forContext($context, $ref, null, self::$testExchange);
+    }
+
     /** @param array<string,string> $config */
     private static function fingerprint(array $config): string {
         $dir = dirname((string)($config['TLS_CERT_PATH'] ?? ''));

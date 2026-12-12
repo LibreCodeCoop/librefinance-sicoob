@@ -22,11 +22,19 @@ A reader pins one verified generation: a SHA-256 fingerprint of `client-id`, `ac
 
 ## Not available / not implemented
 - Sandbox mode (the reference uses a manually supplied token file), Pix enrichment (`pix.read`), payments and any write: not carried over.
-- The CredentialVault `RenderedSecretFiles` of the reference is not a dependency; an equivalent local scope check is used. A real vault/worker that builds `SicoobOAuthStatementReader::forContext()` is not part of this app, and the registered provider still has no reader (fails closed).
-- Bank-side acceptance of the certificate and the exact production field semantics are unverified.
+- The CredentialVault `RenderedSecretFiles` of the reference is not a dependency; an equivalent local scope check is used.
+- Bank-side acceptance of the certificate, the exact production field semantics and whether `diaFinal` is inclusive in the real service are unverified.
 
-## Injection and what the worker/deployment must still supply
-`SicoobOAuthStatementReader::forContext(BankConnectionContext, string $accountNumber, ?array $environment, ?Closure $exchange, ?Closure $clock)` is the explicitly scoped, injectable entry point; pass its result from the `SicoobProvider` reader resolver. The pinned core `BankConnectionContext` carries only space, bank account, provider, currency and credential reference, and `FinanceApi::requireBankAccount` returns currency only, so the core supplies no trusted bank account number. This app does not invent one: the authorized worker or deployment mapping must provide the expected account number, which is compared with the provisioned `account-number` secret (mismatch: `bank_account_number_not_verified`). Until a worker does this, the registered provider has no reader and fails closed.
+## Native wiring (core contract)
+The registered provider builds a reader per context through `SicoobOAuthStatementReader::forAuthorizedContext()`, which uses the existing `forContext()` resolver with the operator-authorized `providerAccountRef` of the core connection as the account number (compared with the provisioned `account-number` secret). A null (legacy) or different reference fails closed; ownership is never inferred and no URL comes from a request. Secrets root and endpoints come from the deployment environment.
 
-## Qualification prerequisites (not performed)
-Separately authorized sandbox, then production: bank-issued client id and certificate for the specific account, approval of the deployment endpoints, a read-only authenticated statement GET by an authorized operator, and review of the results. Automated tests never contact the bank.
+The core passes a half-open window `[from, through)` of whole UTC days. In core mode the provider requests days `from` .. `through - 1` (so `through` is never requested, and an entry dated on it is `sync_result_out_of_window`); empty, inverted, non-midnight or over-35-day windows fail closed with `sync_window_incomplete`. The original inclusive-end behavior remains when `SicoobProvider` is built without the core flag.
+
+Failure mapping (fresh `DomainException`, never chained, no provider text): `bank_account_number_not_verified`, `bank_credential_scope_mismatch`, `bank_binding_scope_mismatch` → `sync_binding_mismatch`; `bank_api_rate_limited` → `sync_rate_limited`; `bank_api_unauthorized`/`bank_api_forbidden` → `sync_access_rejected`; `bank_api_temporarily_unavailable`, `bank_api_network_failed` and any unknown read failure → `sync_provider_unavailable`; `bank_statement_requires_review` → `sync_review_required`; missing credentials, unsafe or mismatched secrets, expired certificate, changed generation and absent reader → `sync_reader_unavailable`; everything else → `sync_provider_failed`.
+
+## Read-only qualification procedure (separately authorized; not performed)
+Prerequisites, outside this repository: written authorization of account holder and bank for a named workspace and account; bank-issued client id and mTLS certificate for that account; secrets rendered under `<root>/sicoob/space-{S}/account-{A}/`; deployment endpoints approved; a core connection whose `providerAccountRef` is the authorized account number. No payments, collections, Pix or transfers, no real data in public artifacts.
+1. Run `php tests/integration.php` (and `disabled` after the coordinator disables the app).
+2. Confirm a foreign/absent account reference, missing files or unsafe permissions fail with `sync_binding_mismatch` / `sync_reader_unavailable` and send nothing.
+3. With the authorized operator, run one manual synchronization of a short window; compare the bank's own statement for those days with the pending evidence (count, exact amounts and direction, stable ids, balances), and confirm `diaFinal` inclusivity and that nothing dated on `through` appears.
+4. Replay the same window: no new evidence. Record only closed codes, counts and dates, privately.

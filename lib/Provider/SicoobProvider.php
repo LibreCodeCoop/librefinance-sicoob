@@ -25,8 +25,53 @@ final class SicoobProvider implements BankProviderInterface {
     public const PROVIDER_ID = 'sicoob';
     public const APP_ID = 'librefinance_sicoob';
 
-    /** @param Closure(BankConnectionContext):?SicoobStatementReader $readerResolver */
-    public function __construct(private readonly Closure $readerResolver) {
+    /**
+     * Raw provider-text codes of the reader/transport/credential layers mapped to the
+     * closed BankProviderInterface codes. Anything not listed is sync_provider_failed.
+     */
+    private const CORE_CODE_MAP = [
+        'bank_account_number_not_verified' => 'sync_binding_mismatch',
+        'bank_credential_scope_mismatch' => 'sync_binding_mismatch',
+        'bank_binding_scope_mismatch' => 'sync_binding_mismatch',
+        'bank_statement_requires_review' => 'sync_review_required',
+        'bank_statement_outside_requested_window' => 'sync_result_out_of_window',
+        'sicoob_reader_unavailable' => 'sync_reader_unavailable',
+        'bank_credentials_not_configured' => 'sync_reader_unavailable',
+        'bank_secret_mount_unavailable' => 'sync_reader_unavailable',
+        'bank_secret_file_unavailable' => 'sync_reader_unavailable',
+        'bank_secret_file_invalid' => 'sync_reader_unavailable',
+        'bank_secret_permissions_unsafe' => 'sync_reader_unavailable',
+        'bank_client_identity_invalid' => 'sync_reader_unavailable',
+        'bank_account_identity_invalid' => 'sync_reader_unavailable',
+        'bank_mtls_certificate_invalid' => 'sync_reader_unavailable',
+        'bank_mtls_certificate_expired' => 'sync_reader_unavailable',
+        'bank_mtls_key_invalid' => 'sync_reader_unavailable',
+        'bank_mtls_key_mismatch' => 'sync_reader_unavailable',
+        'bank_credential_generation_changed' => 'sync_reader_unavailable',
+        'bank_api_rate_limited' => 'sync_rate_limited',
+        'bank_api_unauthorized' => 'sync_access_rejected',
+        'bank_api_forbidden' => 'sync_access_rejected',
+        'bank_api_temporarily_unavailable' => 'sync_provider_unavailable',
+        'bank_api_network_failed' => 'sync_provider_unavailable',
+        'sicoob_transport_unavailable' => 'sync_provider_unavailable',
+    ];
+
+    /**
+     * @param Closure(BankConnectionContext):?SicoobStatementReader $readerResolver
+     * @param bool $coreContract true: fetch() follows the core BankProviderInterface contract
+     *        (half-open [from, through) window, closed sync_* failure codes, no chaining).
+     *        false keeps the original inclusive-end, raw-code behavior.
+     */
+    public function __construct(private readonly Closure $readerResolver, private readonly bool $coreContract = false) {
+    }
+
+    /** Pure rule: closed core code for a provider-layer failure; nothing of the input is kept. */
+    public static function coreFailureCode(Throwable $e): string {
+        $code = $e->getMessage();
+        if ($e instanceof DomainException && str_starts_with($code, 'sync_')) {
+            return $code;
+        }
+        return self::CORE_CODE_MAP[$code] ?? 'sync_provider_failed';
     }
 
     public function appId(): string {
@@ -43,6 +88,9 @@ final class SicoobProvider implements BankProviderInterface {
 
     /** @return list<\OCA\LibreFinance\Domain\Banking\Providers\BankStatementEntry> */
     public function fetch(BankConnectionContext $context, DateTimeImmutable $from, DateTimeImmutable $through): iterable {
+        if ($this->coreContract) {
+            return $this->fetchForCore($context, $from, $through);
+        }
         if ($context->providerId !== self::PROVIDER_ID || $context->currency !== 'BRL') {
             throw new DomainException('bank_binding_scope_mismatch');
         }
@@ -58,7 +106,46 @@ final class SicoobProvider implements BankProviderInterface {
         if ($from > $through || (int)$from->diff($through)->format('%a') > 35) {
             throw new InvalidArgumentException('invalid_polling_window');
         }
+        return $this->load($context, $from, $through, false);
+    }
 
+    /**
+     * Core contract: [from, through) are whole UTC days (through exclusive), so the last
+     * requested statement day is through - 1 day. Fails closed with exact closed codes only.
+     *
+     * @return list<\OCA\LibreFinance\Domain\Banking\Providers\BankStatementEntry>
+     */
+    private function fetchForCore(BankConnectionContext $context, DateTimeImmutable $from, DateTimeImmutable $through): array {
+        try {
+            if ($context->providerId !== self::PROVIDER_ID || $context->currency !== 'BRL') {
+                throw new DomainException('sync_binding_mismatch');
+            }
+            if ($context->providerAccountRef === null) {
+                // Legacy connection: ownership is never inferred.
+                throw new DomainException('sync_binding_mismatch');
+            }
+            if ($from->format('H:i:s') !== '00:00:00' || $through->format('H:i:s') !== '00:00:00') {
+                throw new DomainException('sync_window_incomplete');
+            }
+            $utc = new \DateTimeZone('UTC');
+            $from = new DateTimeImmutable($from->format('Y-m-d') . ' 00:00:00', $utc);
+            $through = new DateTimeImmutable($through->format('Y-m-d') . ' 00:00:00', $utc);
+            if ($from >= $through || (int)$from->diff($through)->format('%a') > 35) {
+                throw new DomainException('sync_window_incomplete');
+            }
+            return $this->load($context, $from, $through->modify('-1 day'), true);
+        } catch (Throwable $e) {
+            // Fresh exception: provider text, paths and payloads are never chained.
+            throw new DomainException(self::coreFailureCode($e));
+        }
+    }
+
+    /**
+     * @param bool $keepReadCode true: a read failure keeps its own safe code (core mode);
+     *        false: every read failure is sicoob_transport_unavailable (original behavior).
+     * @return list<\OCA\LibreFinance\Domain\Banking\Providers\BankStatementEntry>
+     */
+    private function load(BankConnectionContext $context, DateTimeImmutable $from, DateTimeImmutable $through, bool $keepReadCode): array {
         $reader = ($this->readerResolver)($context);
         if (!$reader instanceof SicoobStatementReader) {
             throw new RuntimeException('sicoob_reader_unavailable');
@@ -86,7 +173,14 @@ final class SicoobProvider implements BankProviderInterface {
                     (int)$cursor->format('d'),
                     (int)$end->format('d'),
                 );
-            } catch (Throwable) {
+            } catch (Throwable $e) {
+                if ($keepReadCode && $e instanceof SicoobHttpFailure) {
+                    throw new RuntimeException($e->safeCode);
+                }
+                if ($keepReadCode && isset(self::CORE_CODE_MAP[$e->getMessage()])
+                    && $e->getMessage() !== 'sicoob_transport_unavailable') {
+                    throw new RuntimeException($e->getMessage());
+                }
                 throw new RuntimeException('sicoob_transport_unavailable');
             }
             $mapped = $mapper->map($response);
