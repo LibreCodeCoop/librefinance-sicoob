@@ -218,6 +218,29 @@ final class SicoobProviderTest extends TestCase {
             ->fetch($this->refCtx(), $this->utc('2026-01-30'), $this->utc('2026-01-31'))));
     }
 
+    public function testReaderBoundToDifferentProviderAccountRefIsDeniedWithoutReading(): void {
+        $calls = [];
+        $stale = new BankConnectionContext(1, 7, 'sicoob', 'BRL', 'sicoob/space-1/account-7', '99999');
+        $p = new SicoobProvider(function () use ($stale, &$calls) {
+            return new class($stale, $calls) implements SicoobStatementReader {
+                public function __construct(private BankConnectionContext $b, private array &$calls) {
+                }
+                public function boundContext(): BankConnectionContext {
+                    return $this->b;
+                }
+                public function read(int $year, int $month, int $startDay, int $endDay): array {
+                    $this->calls[] = [$year, $month];
+                    return ['resultado' => ['transacoes' => []]];
+                }
+            };
+        }, true);
+        $this->assertSame('sync_binding_mismatch',
+            $this->coreCode(fn() => $p->fetch($this->refCtx('12345'), $this->utc('2026-01-30'), $this->utc('2026-01-31'))));
+        $this->assertSame([], $calls);
+        $matching = $this->core([$this->resp('a', '2026-01-30')], $calls);
+        $this->assertCount(1, $matching->fetch($this->refCtx('12345'), $this->utc('2026-01-30'), $this->utc('2026-01-31')));
+    }
+
     public function testFractionalSecondEndpointsAreNotMidnight(): void {
         $calls = [];
         $frac = new DateTimeImmutable('2026-01-30T00:00:00.500000Z');
