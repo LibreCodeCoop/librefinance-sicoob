@@ -18,6 +18,30 @@ namespace OCA\LibreFinanceSicoob\Provider;
  */
 final class SicoobTransport {
     /**
+     * Optional deployment egress proxy (environment, never app settings), for a
+     * server whose own IP is not on the bank's allowlist. Only a plain
+     * http://host:port proxy without credentials is accepted; requests are
+     * CONNECT-tunnelled, so TLS and mTLS stay end to end with the bank.
+     */
+    public const PROXY_ENV = 'LIBREFINANCE_SICOOB_PROXY';
+
+    /** Pure rule: the validated proxy URL, null when unset; anything else fails closed. */
+    public static function proxyFrom(?string $value): ?string {
+        $value = trim((string)$value);
+        if ($value === '') {
+            return null;
+        }
+        $p = parse_url($value);
+        if (!is_array($p) || ($p['scheme'] ?? '') !== 'http' || !isset($p['host'], $p['port'])
+            || isset($p['user']) || isset($p['pass']) || isset($p['query']) || isset($p['fragment'])
+            || !in_array($p['path'] ?? '', ['', '/'], true)
+            || preg_match('/\A[A-Za-z0-9.-]{1,253}\z/D', $p['host']) !== 1) {
+            throw new \InvalidArgumentException('bank_proxy_invalid');
+        }
+        return 'http://' . $p['host'] . ':' . (int)$p['port'];
+    }
+
+    /**
      * @param list<string> $headers
      * @param array<string,string>|null $form
      * @param array<string,string> $tls TLS_CERT_PATH, TLS_KEY_PATH, TLS_KEY_PASSWORD_FILE
@@ -26,6 +50,11 @@ final class SicoobTransport {
     public function __invoke(string $method, string $url, array $headers, ?array $form, array $tls): array {
         $password = @file_get_contents($tls['TLS_KEY_PASSWORD_FILE'] ?? '');
         if (!is_string($password) || !is_file($tls['TLS_CERT_PATH'] ?? '') || !is_file($tls['TLS_KEY_PATH'] ?? '')) {
+            return ['status' => 0, 'body' => null, 'retry_after' => null];
+        }
+        try {
+            $proxy = self::proxyFrom(getenv(self::PROXY_ENV) ?: null);
+        } catch (\InvalidArgumentException) {
             return ['status' => 0, 'body' => null, 'retry_after' => null];
         }
         $retryAfter = null;
@@ -54,6 +83,12 @@ final class SicoobTransport {
         ];
         if ($form !== null) {
             $options[CURLOPT_POSTFIELDS] = http_build_query($form);
+        }
+        // Explicit: an unset proxy disables any proxy inherited from the process environment.
+        $options[CURLOPT_PROXY] = $proxy ?? '';
+        if ($proxy !== null) {
+            $options[CURLOPT_PROXYTYPE] = CURLPROXY_HTTP;
+            $options[CURLOPT_HTTPPROXYTUNNEL] = true;
         }
         curl_setopt_array($ch, $options);
         $body = curl_exec($ch);
