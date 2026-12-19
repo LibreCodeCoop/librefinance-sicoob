@@ -7,8 +7,8 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   <id>librefinance_sicoob</id>
   <name>LibreFinance Sicoob Connector</name>
   <summary>Optional read-only Sicoob statement connector for LibreFinance.</summary>
-  <description>Optional native Nextcloud extension registering a read-only Sicoob provider with LibreFinance. It fails closed until an authorized worker supplies a scoped reader; no payments, Pix or posting.</description>
-  <version>0.1.0</version>
+  <description>Optional native Nextcloud extension registering a read-only Sicoob provider with LibreFinance. It fails closed until an authorized worker supplies a scoped reader; an optional Pix webhook only triggers a re-read of recent statement days. No payments, Pix execution or posting.</description>
+  <version>0.2.0</version>
   <licence>AGPL-3.0-or-later</licence>
   <author>LibreCode Coop</author>
   <namespace>LibreFinanceSicoob</namespace>
@@ -16,4 +16,7 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   <website>https://github.com/LibreCodeCoop/librefinance-sicoob</website>
   <bugs>https://github.com/LibreCodeCoop/librefinance-sicoob/issues</bugs>
   <dependencies><php min-version="8.3" max-version="8.5"/><nextcloud min-version="35" max-version="36"/></dependencies>
+  <commands>
+    <command>OCA\LibreFinanceSicoob\Command\PixWebhook</command>
+  </commands>
 </info>
