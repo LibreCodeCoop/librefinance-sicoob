@@ -82,7 +82,13 @@ final class SicoobTransport {
             },
         ];
         if ($form !== null) {
-            $options[CURLOPT_POSTFIELDS] = http_build_query($form);
+            // A JSON request (Pix refund) says so in its own headers; token requests stay form-encoded.
+            $json = in_array('Content-Type: application/json', $headers, true);
+            $encoded = $json ? json_encode($form, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) : http_build_query($form);
+            if (!is_string($encoded)) {
+                return ['status' => 0, 'body' => null, 'retry_after' => null];
+            }
+            $options[CURLOPT_POSTFIELDS] = $encoded;
         }
         // Explicit: an unset proxy disables any proxy inherited from the process environment.
         $options[CURLOPT_PROXY] = $proxy ?? '';

@@ -9,7 +9,9 @@ namespace OCA\LibreFinanceSicoob\Listener;
 
 use OCA\LibreFinance\Domain\Banking\Providers\RegisterBankProvidersEvent;
 use OCA\LibreFinance\Domain\Banking\Providers\BankConnectionContext;
+use OCA\LibreFinance\Domain\Banking\Providers\PixProviderInterface;
 use OCA\LibreFinanceSicoob\Provider\SicoobOAuthStatementReader;
+use OCA\LibreFinanceSicoob\Provider\SicoobPixProvider;
 use OCA\LibreFinanceSicoob\Provider\SicoobProvider;
 use OCP\EventDispatcher\Event;
 use OCP\EventDispatcher\IEventListener;
@@ -23,9 +25,11 @@ final class BankProviderRegistrationListener implements IEventListener {
         // Reader per authorized context from the scoped OAuth2/mTLS resolver, bound to the
         // operator-authorized providerAccountRef. Absent credentials, a null or foreign
         // account reference and invalid windows fail closed with core provider codes.
-        $event->register(new SicoobProvider(
-            static fn(BankConnectionContext $context) => SicoobOAuthStatementReader::forAuthorizedContext($context),
-            true,
-        ));
+        $resolver = static fn(BankConnectionContext $context) => SicoobOAuthStatementReader::forAuthorizedContext($context);
+        $statements = new SicoobProvider($resolver, true);
+        // Pix (received list and refunds) only where the installed core offers the capability.
+        $event->register(interface_exists(PixProviderInterface::class)
+            ? new SicoobPixProvider($statements, $resolver)
+            : $statements);
     }
 }
