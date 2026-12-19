@@ -10,6 +10,7 @@ namespace OCA\LibreFinanceSicoob\Controller;
 use OCA\LibreFinance\Domain\Banking\BankConnectionService;
 use OCA\LibreFinance\Domain\Banking\BankSynchronizationService;
 use OCA\LibreFinanceSicoob\AppInfo\Application;
+use OCA\LibreFinanceSicoob\Webhook\ChargeRefresher;
 use OCA\LibreFinanceSicoob\Webhook\PixWebhookTokens;
 use OCP\AppFramework\Controller;
 use OCP\AppFramework\Http;
@@ -28,8 +29,10 @@ use Psr\Log\LoggerInterface;
  * Sicoob Pix webhook. A notification is only a hint: it makes LibreFinance
  * re-read the connection's recent statement days through the regular
  * read-only sync (same gates, lease and deduplication as the scheduled job).
+ * Sicoob only notifies Pix that pay a charge (txid), so the hint also re-reads
+ * the connection's open charges, which settles a paid invoice right away.
  * The body is never parsed or stored, so a forged call can at most cause one
- * extra, rate-limited statement read.
+ * extra, rate-limited statement and charge read.
  */
 final class PixWebhookController extends Controller {
     /** Hints for the same connection closer than this are acknowledged without a new read. */
@@ -41,7 +44,8 @@ final class PixWebhookController extends Controller {
         private BankSynchronizationService $sync,
         private IAppConfig $config,
         private ITimeFactory $time,
-        private LoggerInterface $logger) {
+        private LoggerInterface $logger,
+        private ChargeRefresher $charges) {
         parent::__construct(Application::APP_ID, $request);
     }
 
@@ -77,6 +81,7 @@ final class PixWebhookController extends Controller {
             return 'debounced';
         }
         $this->config->setValueInt(Application::APP_ID, $key, $now, lazy: true);
+        $this->charges->refresh($spaceId, $connectionId);
         if (!$this->connections->isAutoSyncEnabled($spaceId, $connectionId)) {
             return 'ignored';
         }
