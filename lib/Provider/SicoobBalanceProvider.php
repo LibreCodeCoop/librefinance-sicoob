@@ -125,8 +125,11 @@ final class SicoobBalanceProvider implements BankProviderInterface, PixProviderI
         }
         try {
             $reader = ($this->readerResolver)($context);
-        } catch (Throwable) {
-            throw new DomainException('balance_provider_unavailable');
+        } catch (Throwable $e) {
+            // Same binding failures as statements: the account number or scope does not match.
+            throw new DomainException(in_array($e->getMessage(), ['bank_account_number_not_verified',
+                'bank_credential_scope_mismatch', 'bank_binding_scope_mismatch'], true)
+                ? 'balance_binding_mismatch' : 'balance_provider_unavailable');
         }
         if (!$reader instanceof SicoobBalanceReader) {
             throw new DomainException('balance_provider_unavailable');
