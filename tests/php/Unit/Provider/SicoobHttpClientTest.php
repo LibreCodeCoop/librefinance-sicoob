@@ -48,6 +48,16 @@ final class SicoobHttpClientTest extends TestCase {
         $this->assertContains('Authorization: Bearer synthetic-token', $log[1]['h']);
     }
 
+    public function testBalanceIsAReadOnlyGetWithTheStatementScope(): void {
+        $log = [];
+        $answer = ['status' => 200, 'body' => '{"mensagens":[],"resultado":{"saldo":"10.00","saldoLimite":"0.00","saldoBloqueado":"0.00"}}'];
+        $c = new SicoobHttpClient($this->config(), $this->exchange([self::TOKEN, $answer], $log));
+        $this->assertSame('10.00', $c->balance()['resultado']['saldo']);
+        $this->assertSame('cco_consulta', $log[0]['f']['scope']);
+        $this->assertSame('GET', $log[1]['m']);
+        $this->assertSame('https://api.sicoob.com.br/conta-corrente/v4/saldo?numeroContaCorrente=12345', $log[1]['u']);
+    }
+
     public function testExpiredTokenIsRenewed(): void {
         $log = [];
         $now = 1000;

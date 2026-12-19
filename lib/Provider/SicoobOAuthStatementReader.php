@@ -28,7 +28,7 @@ use OCA\LibreFinance\Domain\Banking\Providers\BankConnectionContext;
  * with full verification. A file swapped in the instant between the final check
  * and the transport reading it cannot be excluded without in-memory TLS material.
  */
-final class SicoobOAuthStatementReader implements SicoobStatementReader, SicoobPixReader {
+final class SicoobOAuthStatementReader implements SicoobStatementReader, SicoobPixReader, SicoobBalanceReader {
     private function __construct(
         private readonly BankConnectionContext $context,
         private readonly SicoobHttpClient $client,
@@ -131,6 +131,11 @@ final class SicoobOAuthStatementReader implements SicoobStatementReader, SicoobP
     public function read(int $year, int $month, int $startDay, int $endDay): array {
         $this->guard();
         return $this->client->statement($year, $month, $startDay, $endDay);
+    }
+
+    public function balance(): array {
+        $this->guard();
+        return $this->client->balance();
     }
 
     public function pixReceived(DateTimeImmutable $start, DateTimeImmutable $end): array {
