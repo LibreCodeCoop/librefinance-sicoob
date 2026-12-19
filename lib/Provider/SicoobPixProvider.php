@@ -51,7 +51,11 @@ final class SicoobPixProvider implements BankProviderInterface, PixProviderInter
         return $this->read(function () use ($context, $from, $through): array {
             $out = [];
             foreach ($this->reader($context)->pixReceived($from, $through) as $item) {
-                $out[] = self::receivedFrom($item);
+                $pix = self::receivedFrom($item);
+                // The bank's window is inclusive at both ends; the core's is [from, through).
+                if ($pix->receivedAt >= $from->getTimestamp() && $pix->receivedAt < $through->getTimestamp()) {
+                    $out[] = $pix;
+                }
             }
             return $out;
         });
@@ -128,15 +132,16 @@ final class SicoobPixProvider implements BankProviderInterface, PixProviderInter
         if (!is_array($item) || !is_string($item['endToEndId'] ?? null) || !is_string($item['horario'] ?? null)) {
             throw new \RuntimeException('bank_api_response_invalid');
         }
-        $at = strtotime($item['horario']);
-        if ($at === false) {
-            throw new \RuntimeException('bank_api_response_invalid');
-        }
+        $at = self::instant($item['horario']);
         $txid = is_string($item['txid'] ?? null) && preg_match('/^[A-Za-z0-9]{1,35}$/D', $item['txid']) ? $item['txid'] : null;
         $payer = $item['pagador']['nome'] ?? ($item['nomePagador'] ?? null);
         $payer = is_string($payer) && trim($payer) !== '' ? mb_substr(trim($payer), 0, 200) : null;
         $refunds = [];
-        foreach (is_array($item['devolucoes'] ?? null) ? $item['devolucoes'] : [] as $refund) {
+        $listed = $item['devolucoes'] ?? [];
+        if (!is_array($listed) || !array_is_list($listed)) {
+            throw new \RuntimeException('bank_api_response_invalid');
+        }
+        foreach ($listed as $refund) {
             $refunds[] = self::refundFrom($refund);
         }
         try {
@@ -162,6 +167,19 @@ final class SicoobPixProvider implements BankProviderInterface, PixProviderInter
         } catch (\InvalidArgumentException) {
             throw new \RuntimeException('bank_api_response_invalid');
         }
+    }
+
+    /** Strict RFC 3339 instant (fraction optional, Z or numeric offset); relative or impossible dates fail. */
+    public static function instant(string $value): int {
+        if (!preg_match('/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,9})?(Z|[+-]\d{2}:\d{2})$/D', $value, $m)
+            || !checkdate((int)$m[2], (int)$m[3], (int)$m[1]) || (int)$m[4] > 23 || (int)$m[5] > 59 || (int)$m[6] > 59) {
+            throw new \RuntimeException('bank_api_response_invalid');
+        }
+        $date = DateTimeImmutable::createFromFormat('!Y-m-d\TH:i:sP', substr($value, 0, 19) . ($m[7] === 'Z' ? '+00:00' : $m[7]));
+        if ($date === false) {
+            throw new \RuntimeException('bank_api_response_invalid');
+        }
+        return $date->getTimestamp();
     }
 
     /** Exact decimal string with two places ("12.34") to cents; never through floats. */

@@ -149,7 +149,15 @@ final class SicoobOAuthStatementReader implements SicoobStatementReader, SicoobP
         } catch (\Throwable) {
             throw new DomainException('bank_pix_refund_not_sent');
         }
-        return $this->client->pixRefund($endToEndId, $refundId, $amountCents, $description);
+        try {
+            return $this->client->pixRefund($endToEndId, $refundId, $amountCents, $description);
+        } catch (DomainException $e) {
+            // The exchange guard refuses a changed credential before anything is sent.
+            if ($e->getMessage() === 'bank_credential_generation_changed') {
+                throw new DomainException('bank_pix_refund_not_sent');
+            }
+            throw $e;
+        }
     }
 
     public function pixRefundStatus(string $endToEndId, string $refundId): array {

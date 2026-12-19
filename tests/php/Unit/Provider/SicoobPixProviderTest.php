@@ -100,6 +100,26 @@ final class SicoobPixProviderTest extends TestCase {
         }
     }
 
+    public function testStrictInstantsAndWindowEnd(): void {
+        $this->assertSame(strtotime('2026-12-19T11:58:01Z'), SicoobPixProvider::instant('2026-12-19T08:58:01.123-03:00'));
+        foreach (['now', '2026-02-30T10:00:00Z', '2026-12-19 10:00:00Z', '2026-12-19T24:00:00Z'] as $bad) {
+            try {
+                SicoobPixProvider::instant($bad);
+                $this->fail('accepted ' . $bad);
+            } catch (RuntimeException) {
+                $this->addToAssertionCount(1);
+            }
+        }
+        $p = $this->provider(['pixReceived' => [self::pix(), self::pix(['endToEndId' => 'E12345678202612191158ABCDEFGHIJL', 'horario' => '2026-12-20T03:00:00Z'])]]);
+        $list = $p->receivedPix($this->ctx(), new DateTimeImmutable('2026-12-19T03:00:00Z'), new DateTimeImmutable('2026-12-20T03:00:00Z'));
+        $this->assertSame([self::E2E], array_map(fn ($x) => $x->endToEndId, $list), 'a Pix at the exclusive end belongs to the next window');
+    }
+
+    public function testNonListRefundsFailClosed(): void {
+        $this->expectException(RuntimeException::class);
+        SicoobPixProvider::receivedFrom(self::pix(['devolucoes' => 'none']));
+    }
+
     public function testMalformedPayloadFailsClosed(): void {
         $p = $this->provider(['pixReceived' => [self::pix(['valor' => 10.5])]]);
         $this->expectExceptionObject(new DomainException('pix_provider_unavailable'));

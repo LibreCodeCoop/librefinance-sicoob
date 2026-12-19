@@ -27,8 +27,9 @@ strings, never floats. Statuses: `EM_PROCESSAMENTO` = processing, `DEVOLVIDO` =
 refunded, `NAO_REALIZADO` = failed (an unknown status counts as processing).
 
 Failure codes: 400/409/422 on the refund = `pix_refund_rejected` (nothing
-moved); a missing write token, credential or binding failure before sending =
-`pix_refund_not_sent`; 401/403 = `pix_access_rejected`; 404 = `pix_not_found`;
+moved); a missing write token, credential failure or invalid request before
+sending = `pix_refund_not_sent`; a connection that does not match the reader's
+binding = `pix_binding_mismatch` (nothing sent); 401/403 = `pix_access_rejected`; 404 = `pix_not_found`;
 429 = `pix_rate_limited`; timeouts, network errors and 5xx after sending =
 `pix_refund_unconfirmed` (the core keeps the refund as processing and checks it
 again). Bank texts and payloads are never returned or logged.

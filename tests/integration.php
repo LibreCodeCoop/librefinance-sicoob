@@ -54,7 +54,11 @@ $check($phase === 'enabled', 'known phase');
 $check($apps->isEnabledForUser('librefinance_sicoob'), 'app is enabled');
 $check(isset($providers['sicoob']), 'provider registered through native event');
 $provider = $providers['sicoob'];
-$check($provider instanceof SicoobProvider, 'provider class');
+// With a core that offers the Pix capability the registered provider is the Pix wrapper,
+// which delegates statements to SicoobProvider unchanged.
+$check(interface_exists(\OCA\LibreFinance\Domain\Banking\Providers\PixProviderInterface::class)
+    ? $provider instanceof \OCA\LibreFinanceSicoob\Provider\SicoobPixProvider
+    : $provider instanceof SicoobProvider, 'provider class');
 $check($provider->appId() === 'librefinance_sicoob' && $provider->id() === 'sicoob', 'provider identity');
 
 $ctx = new BankConnectionContext(1, 7, 'sicoob', 'BRL', 'sicoob/space-1/account-7');

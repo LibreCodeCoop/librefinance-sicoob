@@ -49,7 +49,7 @@ final class SicoobHttpClient {
         foreach (['AUTH_URL', 'API_BASE_URL', 'PIX_API_URL'] as $key) {
             $p = parse_url((string)($config[$key] ?? ''));
             if (!is_array($p) || ($p['scheme'] ?? '') !== 'https' || !in_array(strtolower((string)($p['host'] ?? '')), self::HOSTS, true)
-                || isset($p['port']) || isset($p['user']) || isset($p['pass'])) {
+                || isset($p['port']) || isset($p['user']) || isset($p['pass']) || isset($p['query']) || isset($p['fragment'])) {
                 throw new InvalidArgumentException('untrusted_bank_endpoint');
             }
         }
@@ -153,19 +153,27 @@ final class SicoobHttpClient {
         $items = [];
         for ($page = 0; $page < self::PIX_MAX_PAGES; $page++) {
             $json = $this->pix('GET', '/pix?' . http_build_query([
-                'inicio' => $start->setTimezone($utc)->format('Y-m-d\TH:i:s\Z'),
-                'fim' => $end->setTimezone($utc)->format('Y-m-d\TH:i:s\Z'),
+                'inicio' => $start->setTimezone($utc)->format('Y-m-d\TH:i:s.v\Z'),
+                'fim' => $end->setTimezone($utc)->format('Y-m-d\TH:i:s.v\Z'),
                 'paginacao.paginaAtual' => $page,
                 'paginacao.itensPorPagina' => 100,
             ]), null, self::PIX_READ_SCOPE);
-            $pix = $json['pix'] ?? [];
+            // An empty window may omit the list, but only next to the pagination parameters.
+            $pix = $json['pix'] ?? (isset($json['parametros']) ? [] : null);
             if (!is_array($pix) || !array_is_list($pix)) {
                 throw new RuntimeException('bank_api_response_invalid');
             }
             array_push($items, ...$pix);
-            $pages = $json['parametros']['paginacao']['quantidadeDePaginas'] ?? 1;
-            if (!is_int($pages) || $page + 1 >= $pages) {
+            $pages = $json['parametros']['paginacao']['quantidadeDePaginas'] ?? null;
+            if ($pages !== null && !is_int($pages)) {
+                throw new RuntimeException('bank_api_response_invalid');
+            }
+            // Without a page count only a short page proves the window is complete.
+            if ($pages === null ? count($pix) < 100 : $page + 1 >= $pages) {
                 return $items;
+            }
+            if ($pages === null) {
+                throw new RuntimeException('bank_api_response_invalid');
             }
         }
         throw new RuntimeException('bank_pix_result_too_large');
@@ -187,13 +195,13 @@ final class SicoobHttpClient {
             throw new InvalidArgumentException('invalid_pix_refund');
         }
         try {
-            $this->accessToken(self::PIX_WRITE_SCOPE);
+            $token = $this->accessToken(self::PIX_WRITE_SCOPE);
         } catch (\Throwable) {
             throw new RuntimeException('bank_pix_refund_not_sent');
         }
         $body = ['valor' => intdiv($amountCents, 100) . '.' . str_pad((string)($amountCents % 100), 2, '0', STR_PAD_LEFT),
             'descricao' => $description];
-        return $this->pix('PUT', '/pix/' . self::e2e($endToEndId) . '/devolucao/' . self::refundId($refundId), $body, self::PIX_WRITE_SCOPE);
+        return $this->pix('PUT', '/pix/' . self::e2e($endToEndId) . '/devolucao/' . self::refundId($refundId), $body, self::PIX_WRITE_SCOPE, $token);
     }
 
     /** @return array<string,mixed> One refund (BACEN GET /pix/{e2eid}/devolucao/{id}). */
@@ -219,9 +227,12 @@ final class SicoobHttpClient {
      * @param array<string,string>|null $json JSON body (PUT only)
      * @return array<string,mixed>
      */
-    private function pix(string $method, string $path, ?array $json, string $scope): array {
-        $call = function () use ($method, $path, $json, $scope): array {
-            $headers = ['Authorization: Bearer ' . $this->accessToken($scope), 'client_id: ' . $this->config['CLIENT_ID'],
+    private function pix(string $method, string $path, ?array $json, string $scope, ?string $token = null): array {
+        $call = function () use ($method, $path, $json, $scope, &$token): array {
+            // The first attempt uses the token already obtained, so no token call sits between it and the request.
+            $bearer = $token ?? $this->accessToken($scope);
+            $token = null;
+            $headers = ['Authorization: Bearer ' . $bearer, 'client_id: ' . $this->config['CLIENT_ID'],
                 'Accept: application/json'];
             if ($json !== null) {
                 $headers[] = 'Content-Type: application/json';

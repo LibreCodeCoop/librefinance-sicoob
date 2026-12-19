@@ -158,7 +158,7 @@ final class SicoobHttpClientTest extends TestCase {
         $this->assertSame(['A', 'B'], array_column($items, 'endToEndId'));
         $this->assertSame('pix.read', $log[0]['f']['scope']);
         $this->assertStringStartsWith('https://api.sicoob.com.br/pix/api/v2/pix?', $log[1]['u']);
-        $this->assertStringContainsString('inicio=2026-12-19T03%3A00%3A00Z', $log[1]['u']);
+        $this->assertStringContainsString('inicio=2026-12-19T03%3A00%3A00.000Z', $log[1]['u']);
         $this->assertStringContainsString('paginacao.paginaAtual=1', $log[2]['u']);
         $this->assertCount(3, $log, 'one token for both pages');
     }
@@ -202,7 +202,42 @@ final class SicoobHttpClientTest extends TestCase {
                 $this->addToAssertionCount(1);
             }
         }
-        $this->expectExceptionObject(new InvalidArgumentException('untrusted_bank_endpoint'));
-        new SicoobHttpClient($this->config(['PIX_API_URL' => 'https://pix.example.com/v2']), $this->exchange([], $log));
+        foreach (['https://pix.example.com/v2', 'https://api.sicoob.com.br/pix/api/v2?x=1', 'https://api.sicoob.com.br/pix/api/v2#f'] as $url) {
+            try {
+                new SicoobHttpClient($this->config(['PIX_API_URL' => $url]), $this->exchange([], $log));
+                $this->fail('accepted ' . $url);
+            } catch (InvalidArgumentException $e) {
+                $this->assertSame('untrusted_bank_endpoint', $e->getMessage());
+            }
+        }
+    }
+
+    public function testPixListWithoutPageCountFailsClosedWhenThePageIsFull(): void {
+        $log = [];
+        $full = json_encode(['parametros' => ['paginacao' => ['paginaAtual' => 0]], 'pix' => array_fill(0, 100, ['endToEndId' => 'A'])]);
+        $c = new SicoobHttpClient($this->config(), $this->exchange([self::TOKEN, ['status' => 200, 'body' => $full]], $log));
+        $this->expectExceptionObject(new RuntimeException('bank_api_response_invalid'));
+        $c->pixReceived(new \DateTimeImmutable('2026-12-19T00:00:00Z'), new \DateTimeImmutable('2026-12-20T00:00:00Z'));
+    }
+
+    public function testPixEmptyWindowAndMissingList(): void {
+        $log = [];
+        $c = new SicoobHttpClient($this->config(), $this->exchange([self::TOKEN,
+            ['status' => 200, 'body' => '{"parametros":{"paginacao":{"paginaAtual":0}}}'],
+            ['status' => 200, 'body' => '{"something":"else"}']], $log));
+        $this->assertSame([], $c->pixReceived(new \DateTimeImmutable('2026-12-19T00:00:00Z'), new \DateTimeImmutable('2026-12-20T00:00:00Z')));
+        $this->expectExceptionObject(new RuntimeException('bank_api_response_invalid'));
+        $c->pixReceived(new \DateTimeImmutable('2026-12-19T00:00:00Z'), new \DateTimeImmutable('2026-12-20T00:00:00Z'));
+    }
+
+    public function testRefundPutUsesTheTokenAlreadyObtained(): void {
+        $log = [];
+        $c = new SicoobHttpClient($this->config(), $this->exchange([
+            ['status' => 200, 'body' => '{"access_token":"short","expires_in":10}'],
+            ['status' => 201, 'body' => '{"id":"LF1","valor":"0.01","status":"EM_PROCESSAMENTO"}'],
+        ], $log));
+        $c->pixRefund(self::E2E, 'LF1', 1, 'x');
+        $this->assertCount(2, $log, 'no second token call before the PUT');
+        $this->assertContains('Authorization: Bearer short', $log[1]['h']);
     }
 }
