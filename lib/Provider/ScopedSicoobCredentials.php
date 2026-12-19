@@ -23,6 +23,8 @@ use RuntimeException;
  */
 final class ScopedSicoobCredentials {
     private const FILES = ['client-id', 'account-number', 'client.pem', 'client-key.pem', 'client-key-password'];
+    /** Optional per-account origin data for outgoing Pix (see docs/PAYMENTS.md). */
+    public const PAYMENT_ORIGIN_FILE = 'payment-origin.json';
 
     public function __construct(
         private readonly string $root,
@@ -67,6 +69,19 @@ final class ScopedSicoobCredentials {
             }
             $paths[$name] = $path;
         }
+        // Optional, non-secret: the account's own data that outgoing Pix needs as origin.
+        $originPath = $dir . '/' . self::PAYMENT_ORIGIN_FILE;
+        $origin = null;
+        if (file_exists($originPath) || is_link($originPath)) {
+            if (is_link($originPath) || !is_file($originPath) || !is_readable($originPath)) {
+                throw new RuntimeException('bank_secret_file_invalid');
+            }
+            $perms = fileperms($originPath);
+            if ($perms === false || ($perms & 0077) !== 0) {
+                throw new RuntimeException('bank_secret_permissions_unsafe');
+            }
+            $origin = $originPath;
+        }
         $clientId = self::text($paths['client-id'], 256);
         $accountNumber = self::text($paths['account-number'], 40);
         if (!preg_match('/^[A-Za-z0-9._-]{1,256}$/D', $clientId)) {
@@ -75,7 +90,7 @@ final class ScopedSicoobCredentials {
         if (!preg_match('/^[0-9]+$/D', $accountNumber)) {
             throw new RuntimeException('bank_account_identity_invalid');
         }
-        return [
+        return ($origin !== null ? ['PAYMENT_ORIGIN_FILE' => $origin] : []) + [
             'MODE' => 'production',
             'CLIENT_ID' => $clientId,
             'ACCOUNT_NUMBER' => $accountNumber,
