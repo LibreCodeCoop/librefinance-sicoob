@@ -144,6 +144,30 @@ final class SicoobHttpClient {
         }
     }
 
+    /** @return array<string,mixed> Current balance of the configured account (GET /saldo, read-only scope). */
+    public function balance(): array {
+        $account = (string)($this->config['ACCOUNT_NUMBER'] ?? '');
+        if (!preg_match('/^[0-9]+$/D', $account)) {
+            throw new RuntimeException('bank_account_identity_invalid');
+        }
+        $url = rtrim($this->config['API_BASE_URL'], '/') . '/saldo?' . http_build_query(['numeroContaCorrente' => $account]);
+        $call = fn(): array => $this->request('GET', $url, [
+            'Authorization: Bearer ' . $this->accessToken(),
+            'client_id: ' . $this->config['CLIENT_ID'],
+            'Accept: application/json',
+        ], null, true);
+        try {
+            return $call();
+        } catch (SicoobHttpFailure $e) {
+            // Same single retry on 401 as statements; never for 403/429/5xx.
+            if ($e->status !== 401) {
+                throw $e;
+            }
+            unset($this->tokens[self::SCOPE]);
+            return $call();
+        }
+    }
+
     /**
      * Received Pix with horario in [$start, $end) (BACEN GET /pix), all pages.
      * @return list<array<string,mixed>>
