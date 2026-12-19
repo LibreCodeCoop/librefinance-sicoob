@@ -6,9 +6,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 <info xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="https://apps.nextcloud.com/schema/apps/info.xsd">
   <id>librefinance_sicoob</id>
   <name>LibreFinance Sicoob Connector</name>
-  <summary>Optional Sicoob connector for LibreFinance: statements, received Pix and Pix refunds.</summary>
-  <description>Optional native Nextcloud extension registering a read-only Sicoob provider with LibreFinance. It fails closed until an authorized worker supplies a scoped reader; an optional Pix webhook only triggers a re-read of recent statement days. With a core that offers the Pix capability it also lists received Pix and refunds one on an explicit manager request. No other payments and no posting.</description>
-  <version>0.4.0</version>
+  <summary>Optional Sicoob connector for LibreFinance: statements, received Pix, Pix refunds, balance and invoice charges by Pix or boleto.</summary>
+  <description>Optional native Nextcloud extension registering a read-only Sicoob provider with LibreFinance. It fails closed until an authorized worker supplies a scoped reader; an optional Pix webhook only triggers a re-read of recent statement days. With a core that offers the Pix capability it also lists received Pix and refunds one on an explicit manager request; with the charge capability it charges invoices by Pix (with txid) or registered boleto, and a boleto payment webhook triggers a re-read of open charges. No other payments and no posting.</description>
+  <version>0.5.0</version>
   <licence>AGPL-3.0-or-later</licence>
   <author>LibreCode Coop</author>
   <namespace>LibreFinanceSicoob</namespace>
@@ -18,5 +18,6 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   <dependencies><php min-version="8.3" max-version="8.5"/><nextcloud min-version="35" max-version="36"/></dependencies>
   <commands>
     <command>OCA\LibreFinanceSicoob\Command\PixWebhook</command>
+    <command>OCA\LibreFinanceSicoob\Command\BoletoWebhook</command>
   </commands>
 </info>

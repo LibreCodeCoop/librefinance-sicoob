@@ -19,9 +19,16 @@ use OCP\Security\ISecureRandom;
  */
 final class PixWebhookTokens {
     public const KEY = 'pix_webhooks';
+    /** Separate store for the boleto payment webhook, so each URL is issued and revoked on its own. */
+    public const BOLETO_KEY = 'boleto_webhooks';
     public const LENGTH = 48;
 
-    public function __construct(private IAppConfig $config, private ISecureRandom $random) {
+    public function __construct(private IAppConfig $config, private ISecureRandom $random, private string $key = self::KEY) {
+    }
+
+    /** Tokens of the boleto payment webhook (same rules, own store). */
+    public function forBoleto(): self {
+        return new self($this->config, $this->random, self::BOLETO_KEY);
     }
 
     /** @return array{space:int,connection:int}|null */
@@ -44,12 +51,12 @@ final class PixWebhookTokens {
 
     /** @return list<array{hash:string,space:int,connection:int}> */
     private function entries(): array {
-        return self::decode($this->config->getValueString(Application::APP_ID, self::KEY, '[]', lazy: true));
+        return self::decode($this->config->getValueString(Application::APP_ID, $this->key, '[]', lazy: true));
     }
 
     /** @param list<array{hash:string,space:int,connection:int}> $entries */
     private function save(array $entries): void {
-        $this->config->setValueString(Application::APP_ID, self::KEY, json_encode($entries, JSON_THROW_ON_ERROR), lazy: true);
+        $this->config->setValueString(Application::APP_ID, $this->key, json_encode($entries, JSON_THROW_ON_ERROR), lazy: true);
     }
 
     public static function wellFormed(string $token): bool {

@@ -260,4 +260,82 @@ final class SicoobHttpClientTest extends TestCase {
         $this->assertCount(2, $log, 'no second token call before the PUT');
         $this->assertContains('Authorization: Bearer short', $log[1]['h']);
     }
+
+    public function testPixChargeIsAPutWithItsKindWriteScope(): void {
+        $log = [];
+        $answer = ['status' => 201, 'body' => '{"txid":"LFabcdefghijklmnopqrstuvwxyz1234","status":"ATIVA"}'];
+        $c = new SicoobHttpClient($this->config(), $this->exchange([self::TOKEN, $answer, self::TOKEN, $answer], $log));
+        $c->pixChargeCreate('cob', 'LFabcdefghijklmnopqrstuvwxyz1234', ['valor' => ['original' => '1.00']]);
+        $this->assertSame('cob.write', $log[0]['f']['scope']);
+        $this->assertSame('PUT', $log[1]['m']);
+        $this->assertSame('https://api.sicoob.com.br/pix/api/v2/cob/LFabcdefghijklmnopqrstuvwxyz1234', $log[1]['u']);
+        $this->assertSame(['valor' => ['original' => '1.00']], $log[1]['f']);
+        $this->assertContains('Content-Type: application/json', $log[1]['h']);
+        $c->pixCharge('cobv', 'LFabcdefghijklmnopqrstuvwxyz1234');
+        $this->assertSame('cobv.read', $log[2]['f']['scope']);
+        $this->assertSame('GET', $log[3]['m']);
+    }
+
+    public function testPixChargeWithoutWriteTokenIsNotSentAndBadIdsAreRefused(): void {
+        $log = [];
+        $c = new SicoobHttpClient($this->config(), $this->exchange([['status' => 401, 'body' => '{}']], $log));
+        try {
+            $c->pixChargeCreate('cob', 'LFabcdefghijklmnopqrstuvwxyz1234', []);
+            $this->fail('sent without token');
+        } catch (RuntimeException $e) {
+            $this->assertSame('bank_charge_not_sent', $e->getMessage());
+        }
+        $this->assertCount(1, $log);
+        foreach ([['cobx', 'LFabcdefghijklmnopqrstuvwxyz1234'], ['cob', 'short'], ['cob', '../pix/abcdefghijklmnopqrstuvwxyz']] as [$kind, $txid]) {
+            try {
+                $c->pixCharge($kind, $txid);
+                $this->fail('accepted ' . $kind . ' ' . $txid);
+            } catch (InvalidArgumentException) {
+            }
+        }
+        $this->assertCount(1, $log, 'nothing else was sent');
+    }
+
+    public function testBoletoCallsUseTheCobrancaApiAndTheirScopes(): void {
+        $log = [];
+        $created = ['status' => 200, 'body' => '{"resultado":{"nossoNumero":987}}'];
+        $noBody = ['status' => 204, 'body' => ''];
+        $list = ['status' => 200, 'body' => '{"resultado":[]}'];
+        $c = new SicoobHttpClient($this->config(), $this->exchange([self::TOKEN, $created, self::TOKEN, $noBody, self::TOKEN, $list], $log));
+        $this->assertSame(987, $c->boletoCreate(['seuNumero' => 'LF1'])['resultado']['nossoNumero']);
+        $this->assertSame('boletos_inclusao', $log[0]['f']['scope']);
+        $this->assertSame(['POST', 'https://api.sicoob.com.br/cobranca-bancaria/v3/boletos'], [$log[1]['m'], $log[1]['u']]);
+        $this->assertSame([], $c->boletoCancel('123456', '987'), 'a write-off without body is accepted');
+        $this->assertSame('boletos_alteracao', $log[2]['f']['scope']);
+        $this->assertSame('https://api.sicoob.com.br/cobranca-bancaria/v3/boletos/987/baixar', $log[3]['u']);
+        $this->assertSame(['numeroCliente' => 123456, 'codigoModalidade' => 1], $log[3]['f']);
+        $c->boletosByPayer('123456', '11144477735', 3, '2027-01-20', '2027-01-20');
+        $this->assertSame('boletos_consulta', $log[4]['f']['scope']);
+        $this->assertSame('https://api.sicoob.com.br/cobranca-bancaria/v3/pagadores/11144477735/boletos?numeroCliente=123456'
+            . '&codigoSituacao=3&dataInicio=2027-01-20&dataFim=2027-01-20', $log[5]['u']);
+    }
+
+    public function testBoletoQueriesRejectBadInputBeforeSending(): void {
+        $log = [];
+        $c = new SicoobHttpClient($this->config(), $this->exchange([], $log));
+        foreach ([fn () => $c->boleto('12a', '1'), fn () => $c->boleto('1', '1/2'),
+            fn () => $c->boletosByPayer('1', '123', 1, '2027-01-01', '2027-01-02'),
+            fn () => $c->boletosByPayer('1', '11144477735', 4, '2027-01-01', '2027-01-02'),
+            fn () => $c->registerBoletoWebhook('1', 'http://example.test/hook', 'ops@example.test')] as $call) {
+            try {
+                $call();
+                $this->fail('accepted bad input');
+            } catch (InvalidArgumentException) {
+            }
+        }
+        $this->assertSame([], $log);
+    }
+
+    public function testChargeSettingsAndCobrancaHost(): void {
+        $c = new SicoobHttpClient($this->config(['PIX_KEY' => 'key@example.test', 'BOLETO_CLIENT_NUMBER' => '123']));
+        $this->assertSame(['pixKey' => 'key@example.test', 'boletoClientNumber' => '123'], $c->chargeSettings());
+        $this->assertSame(['pixKey' => null, 'boletoClientNumber' => null], (new SicoobHttpClient($this->config()))->chargeSettings());
+        $this->expectExceptionMessage('untrusted_bank_endpoint');
+        new SicoobHttpClient($this->config(['COBRANCA_API_URL' => 'https://example.test/cobranca-bancaria/v3']));
+    }
 }

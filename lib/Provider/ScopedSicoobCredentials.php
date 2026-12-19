@@ -23,6 +23,12 @@ use RuntimeException;
  */
 final class ScopedSicoobCredentials {
     private const FILES = ['client-id', 'account-number', 'client.pem', 'client-key.pem', 'client-key-password'];
+    /**
+     * Optional, non-secret charge settings kept beside the credential (same 0600 rule):
+     * the Pix key that receives Pix charges and the boleto beneficiary contract number.
+     * A charge method is offered only when its file is present.
+     */
+    public const OPTIONAL_FILES = ['pix-key' => 'PIX_KEY', 'boleto-client-number' => 'BOLETO_CLIENT_NUMBER'];
 
     public function __construct(
         private readonly string $root,
@@ -75,7 +81,26 @@ final class ScopedSicoobCredentials {
         if (!preg_match('/^[0-9]+$/D', $accountNumber)) {
             throw new RuntimeException('bank_account_identity_invalid');
         }
-        return [
+        $optional = [];
+        foreach (self::OPTIONAL_FILES as $name => $key) {
+            $path = $dir . '/' . $name;
+            if (!file_exists($path) && !is_link($path)) {
+                continue;
+            }
+            if (is_link($path) || !is_file($path) || !is_readable($path)) {
+                throw new RuntimeException('bank_secret_file_invalid');
+            }
+            $perms = fileperms($path);
+            if ($perms === false || ($perms & 0077) !== 0) {
+                throw new RuntimeException('bank_secret_permissions_unsafe');
+            }
+            $value = self::text($path, 77);
+            if ($key === 'PIX_KEY' ? !self::isPixKey($value) : !preg_match('/^[0-9]{1,10}$/D', $value)) {
+                throw new RuntimeException('bank_charge_setting_invalid');
+            }
+            $optional[$key] = $value;
+        }
+        return $optional + [
             'MODE' => 'production',
             'CLIENT_ID' => $clientId,
             'ACCOUNT_NUMBER' => $accountNumber,
@@ -85,6 +110,14 @@ final class ScopedSicoobCredentials {
             'TLS_KEY_PATH' => $paths['client-key.pem'],
             'TLS_KEY_PASSWORD_FILE' => $paths['client-key-password'],
         ];
+    }
+
+    /** Pure rule: a DICT key as the bank stores it (random key, e-mail, +55 phone, CPF or CNPJ digits). */
+    public static function isPixKey(string $value): bool {
+        return preg_match('/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/D', $value) === 1
+            || preg_match('/^\+[1-9][0-9]{10,13}$/D', $value) === 1
+            || preg_match('/^(?:[0-9]{11}|[0-9]{14})$/D', $value) === 1
+            || (strlen($value) <= 77 && filter_var($value, FILTER_VALIDATE_EMAIL) !== false);
     }
 
     private static function text(string $path, int $max): string {
