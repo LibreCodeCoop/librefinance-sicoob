@@ -12,6 +12,7 @@ declare(strict_types=1);
 namespace OCA\LibreFinanceSicoob\Provider;
 
 use Closure;
+use DateTimeImmutable;
 use DomainException;
 use OCA\LibreFinance\Domain\Banking\Providers\BankConnectionContext;
 
@@ -27,7 +28,7 @@ use OCA\LibreFinance\Domain\Banking\Providers\BankConnectionContext;
  * with full verification. A file swapped in the instant between the final check
  * and the transport reading it cannot be excluded without in-memory TLS material.
  */
-final class SicoobOAuthStatementReader implements SicoobStatementReader {
+final class SicoobOAuthStatementReader implements SicoobStatementReader, SicoobPixReader {
     private function __construct(
         private readonly BankConnectionContext $context,
         private readonly SicoobHttpClient $client,
@@ -128,11 +129,40 @@ final class SicoobOAuthStatementReader implements SicoobStatementReader {
     }
 
     public function read(int $year, int $month, int $startDay, int $endDay): array {
+        $this->guard();
+        return $this->client->statement($year, $month, $startDay, $endDay);
+    }
+
+    public function pixReceived(DateTimeImmutable $start, DateTimeImmutable $end): array {
+        $this->guard();
+        return $this->client->pixReceived($start, $end);
+    }
+
+    public function pixByEndToEndId(string $endToEndId): array {
+        $this->guard();
+        return $this->client->pixByEndToEndId($endToEndId);
+    }
+
+    public function pixRefund(string $endToEndId, string $refundId, int $amountCents, string $description): array {
+        try {
+            $this->guard();
+        } catch (\Throwable) {
+            throw new DomainException('bank_pix_refund_not_sent');
+        }
+        return $this->client->pixRefund($endToEndId, $refundId, $amountCents, $description);
+    }
+
+    public function pixRefundStatus(string $endToEndId, string $refundId): array {
+        $this->guard();
+        return $this->client->pixRefundStatus($endToEndId, $refundId);
+    }
+
+    /** Same credential-generation and certificate-expiry gate before every outgoing call. */
+    private function guard(): void {
         ($this->assertGeneration)();
         $now = $this->clock !== null ? (int)($this->clock)() : time();
         if ($now >= $this->validTo) {
             throw new DomainException('bank_mtls_certificate_expired');
         }
-        return $this->client->statement($year, $month, $startDay, $endDay);
     }
 }

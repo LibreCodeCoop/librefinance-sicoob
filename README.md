@@ -5,9 +5,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 # LibreFinance Sicoob Connector
 
-Optional read-only Sicoob statement connector for LibreFinance.
+Optional Sicoob connector for LibreFinance: read-only statements, plus received Pix and Pix refunds.
 
-**Status:** registers provider `sicoob` through `RegisterBankProvidersEvent` with a native reader built from the deployment's scoped OAuth2/mTLS credentials and the connection's authorized `providerAccountRef`. Without them `fetch()` fails closed with core codes (`sync_binding_mismatch`, `sync_reader_unavailable`). No payments, Pix or posting; automated tests never contact the bank. Not qualified against the real provider; see the qualification procedure in [docs/TRANSPORT.md](docs/TRANSPORT.md). Not for production.
+**Status:** registers provider `sicoob` through `RegisterBankProvidersEvent` with a native reader built from the deployment's scoped OAuth2/mTLS credentials and the connection's authorized `providerAccountRef`. Without them `fetch()` fails closed with core codes (`sync_binding_mismatch`, `sync_reader_unavailable`). Where the core offers the Pix capability, it also lists received Pix and refunds them on an explicit manager request (see [docs/PIX.md](docs/PIX.md)); no other payments and no posting. Automated tests never contact the bank. Not qualified against the real provider; see the qualification procedure in [docs/TRANSPORT.md](docs/TRANSPORT.md). Not for production.
 
 ## Contract with the core synchronization
 
@@ -22,7 +22,7 @@ Optional read-only Sicoob statement connector for LibreFinance.
 
 ## Architecture
 
-Use the verified core bank-provider contract and portable banking-connectors adapter. Core owns connections, staging, deduplication, checkpoints and reconciliation. No outgoing payments, Pix execution or automatic posting.
+Use the verified core bank-provider contract and portable banking-connectors adapter. Core owns connections, staging, deduplication, checkpoints and reconciliation. No outgoing payments or automatic posting; the only money movement is a Pix refund a manager requests in LibreFinance.
 
 [LibreFinance core](https://github.com/LibreCodeCoop/librefinance) remains independently installable. Compatibility target: Nextcloud 35 and 36, PHP 8.3–8.5, following the core. Compatibility is validated against the installed core, not just the manifest. App ID: librefinance_sicoob.
 
