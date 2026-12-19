@@ -15,6 +15,7 @@ Reused, with provenance headers in each file, from LibreCodeCoop/banking-connect
 
 ## Credentials (outside settings, logs and fixtures)
 Environment (deployment, not app settings): `LIBREFINANCE_SICOOB_SECRETS_DIR` (absolute), `LIBREFINANCE_SICOOB_AUTH_URL`, `LIBREFINANCE_SICOOB_API_URL`.
+Optional `LIBREFINANCE_SICOOB_PROXY` (`http://host:port`, no credentials): an egress proxy for a server whose IP is not on the Sicoob app's allowlist. Requests are CONNECT-tunnelled, so TLS and mTLS stay end to end; restrict the proxy to the Sicoob hosts and to the server's source IP. Any other value fails closed (network failure code); unset means direct, ignoring any inherited proxy variables.
 Files under `<root>/sicoob/space-{S}/account-{A}/`: `client-id`, `account-number`, `client.pem`, `client-key.pem`, `client-key-password` (mode 0600, no symlinks). The reference must equal the `BankConnectionContext` reference exactly. Absent, mismatched, expired, mismatching key/cert or wrong account number all fail closed.
 
 ## Credential generation
