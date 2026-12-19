@@ -99,7 +99,7 @@ final class SicoobTransport {
         curl_setopt_array($ch, $options);
         $body = curl_exec($ch);
         $status = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
-        curl_close($ch);
+        // No curl_close(): a no-op since PHP 8.0 and deprecated in 8.5; the handle is freed with $ch.
         // TLS/network errors (including untrusted or mismatched server certificates) give status 0.
         return ['status' => is_string($body) ? $status : 0, 'body' => is_string($body) ? $body : null, 'retry_after' => $retryAfter];
     }
