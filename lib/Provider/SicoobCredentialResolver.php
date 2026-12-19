@@ -41,6 +41,8 @@ final class SicoobCredentialResolver {
                 ->resolve($context->spaceId, $context->bankAccountId, $context->credentialReference);
             // Optional: standard Pix API base; the client validates the host and defaults it.
             $config['PIX_API_URL'] = $env('LIBREFINANCE_SICOOB_PIX_API_URL');
+            // Optional: Cobrança Bancária v3 base for boletos; the client validates the host and defaults it.
+            $config['COBRANCA_API_URL'] = $env('LIBREFINANCE_SICOOB_COBRANCA_API_URL');
         } catch (\InvalidArgumentException) {
             throw new DomainException('bank_credentials_not_configured');
         }
