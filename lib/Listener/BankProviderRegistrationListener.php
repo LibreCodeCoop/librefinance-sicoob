@@ -9,8 +9,10 @@ namespace OCA\LibreFinanceSicoob\Listener;
 
 use OCA\LibreFinance\Domain\Banking\Providers\RegisterBankProvidersEvent;
 use OCA\LibreFinance\Domain\Banking\Providers\BankConnectionContext;
+use OCA\LibreFinance\Domain\Banking\Providers\OutboundPaymentProviderInterface;
 use OCA\LibreFinance\Domain\Banking\Providers\PixProviderInterface;
 use OCA\LibreFinanceSicoob\Provider\SicoobOAuthStatementReader;
+use OCA\LibreFinanceSicoob\Provider\SicoobPixPaymentProvider;
 use OCA\LibreFinanceSicoob\Provider\SicoobPixProvider;
 use OCA\LibreFinanceSicoob\Provider\SicoobProvider;
 use OCP\EventDispatcher\Event;
@@ -27,9 +29,14 @@ final class BankProviderRegistrationListener implements IEventListener {
         // account reference and invalid windows fail closed with core provider codes.
         $resolver = static fn(BankConnectionContext $context) => SicoobOAuthStatementReader::forAuthorizedContext($context);
         $statements = new SicoobProvider($resolver, true);
-        // Pix (received list and refunds) only where the installed core offers the capability.
-        $event->register(interface_exists(PixProviderInterface::class)
-            ? new SicoobPixProvider($statements, $resolver)
-            : $statements);
+        // Pix (received list and refunds) and outgoing Pix only where the installed core offers each capability.
+        if (!interface_exists(PixProviderInterface::class)) {
+            $event->register($statements);
+            return;
+        }
+        $pix = new SicoobPixProvider($statements, $resolver);
+        $event->register(interface_exists(OutboundPaymentProviderInterface::class)
+            ? new SicoobPixPaymentProvider($pix, $resolver)
+            : $pix);
     }
 }
