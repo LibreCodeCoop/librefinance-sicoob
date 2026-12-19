@@ -144,4 +144,65 @@ final class SicoobHttpClientTest extends TestCase {
         }
         $this->assertSame([], $log);
     }
+
+    private const E2E = 'E12345678202612191158ABCDEFGHIJK';
+
+    public function testPixReadsUseTheirOwnReadScopeAndAllPages(): void {
+        $log = [];
+        $c = new SicoobHttpClient($this->config(), $this->exchange([
+            self::TOKEN,
+            ['status' => 200, 'body' => '{"parametros":{"paginacao":{"paginaAtual":0,"quantidadeDePaginas":2}},"pix":[{"endToEndId":"A"}]}'],
+            ['status' => 200, 'body' => '{"parametros":{"paginacao":{"paginaAtual":1,"quantidadeDePaginas":2}},"pix":[{"endToEndId":"B"}]}'],
+        ], $log));
+        $items = $c->pixReceived(new \DateTimeImmutable('2026-12-19T00:00:00-03:00'), new \DateTimeImmutable('2026-12-20T00:00:00-03:00'));
+        $this->assertSame(['A', 'B'], array_column($items, 'endToEndId'));
+        $this->assertSame('pix.read', $log[0]['f']['scope']);
+        $this->assertStringStartsWith('https://api.sicoob.com.br/pix/api/v2/pix?', $log[1]['u']);
+        $this->assertStringContainsString('inicio=2026-12-19T03%3A00%3A00Z', $log[1]['u']);
+        $this->assertStringContainsString('paginacao.paginaAtual=1', $log[2]['u']);
+        $this->assertCount(3, $log, 'one token for both pages');
+    }
+
+    public function testPixRefundIsAnIdempotentPutWithTheWriteScope(): void {
+        $log = [];
+        $c = new SicoobHttpClient($this->config(), $this->exchange([
+            ['status' => 200, 'body' => '{"access_token":"write-token","expires_in":300}'],
+            ['status' => 201, 'body' => '{"id":"LF1","valor":"10.05","status":"EM_PROCESSAMENTO"}'],
+        ], $log));
+        $this->assertSame('LF1', $c->pixRefund(self::E2E, 'LF1', 1005, 'Devolução')['id']);
+        $this->assertSame('pix.write', $log[0]['f']['scope']);
+        $this->assertSame('PUT', $log[1]['m']);
+        $this->assertSame('https://api.sicoob.com.br/pix/api/v2/pix/' . self::E2E . '/devolucao/LF1', $log[1]['u']);
+        $this->assertSame(['valor' => '10.05', 'descricao' => 'Devolução'], $log[1]['f']);
+        $this->assertContains('Content-Type: application/json', $log[1]['h']);
+        $this->assertContains('Authorization: Bearer write-token', $log[1]['h']);
+    }
+
+    public function testPixRefundWithoutWriteTokenIsNotSent(): void {
+        $log = [];
+        $c = new SicoobHttpClient($this->config(), $this->exchange([['status' => 400, 'body' => '{}']], $log));
+        try {
+            $c->pixRefund(self::E2E, 'LF1', 1, 'x');
+            $this->fail('expected failure');
+        } catch (RuntimeException $e) {
+            $this->assertSame('bank_pix_refund_not_sent', $e->getMessage());
+        }
+        $this->assertCount(1, $log, 'only the token request');
+    }
+
+    public function testPixRejectsBadIdsAndForeignPixHost(): void {
+        $log = [];
+        $c = new SicoobHttpClient($this->config(), $this->exchange([], $log));
+        foreach ([fn () => $c->pixByEndToEndId('E1/../x'), fn () => $c->pixRefundStatus(self::E2E, 'a/b'),
+            fn () => $c->pixRefund(self::E2E, 'LF1', 0, 'x')] as $call) {
+            try {
+                $call();
+                $this->fail('accepted');
+            } catch (InvalidArgumentException) {
+                $this->addToAssertionCount(1);
+            }
+        }
+        $this->expectExceptionObject(new InvalidArgumentException('untrusted_bank_endpoint'));
+        new SicoobHttpClient($this->config(['PIX_API_URL' => 'https://pix.example.com/v2']), $this->exchange([], $log));
+    }
 }
