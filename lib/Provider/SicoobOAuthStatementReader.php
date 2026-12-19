@@ -28,13 +28,15 @@ use OCA\LibreFinance\Domain\Banking\Providers\BankConnectionContext;
  * with full verification. A file swapped in the instant between the final check
  * and the transport reading it cannot be excluded without in-memory TLS material.
  */
-final class SicoobOAuthStatementReader implements SicoobStatementReader, SicoobPixReader {
+final class SicoobOAuthStatementReader implements SicoobStatementReader, SicoobPixReader, SicoobPixPaymentReader {
     private function __construct(
         private readonly BankConnectionContext $context,
         private readonly SicoobHttpClient $client,
         private readonly int $validTo,
         private readonly ?Closure $clock,
         private readonly Closure $assertGeneration,
+        private readonly string $accountNumber = '',
+        private readonly ?string $paymentOriginFile = null,
     ) {
     }
 
@@ -75,7 +77,8 @@ final class SicoobOAuthStatementReader implements SicoobStatementReader, SicoobP
             $assert();
             return $inner($m, $u, $h, $f, $tls);
         };
-        return new self($context, new SicoobHttpClient($config, $guarded, $clock), $verified['valid_to'], $clock, $assert);
+        return new self($context, new SicoobHttpClient($config, $guarded, $clock), $verified['valid_to'], $clock, $assert,
+            $config['ACCOUNT_NUMBER'], $config['PAYMENT_ORIGIN_FILE'] ?? null);
     }
 
     /** @var ?Closure Test-only exchange replacement; only usable behind the CLI test guard. */
@@ -117,7 +120,8 @@ final class SicoobOAuthStatementReader implements SicoobStatementReader, SicoobP
     private static function fingerprint(array $config): string {
         $dir = dirname((string)($config['TLS_CERT_PATH'] ?? ''));
         $parts = [];
-        foreach (['client-id', 'account-number', 'client.pem', 'client-key.pem', 'client-key-password'] as $name) {
+        foreach (['client-id', 'account-number', 'client.pem', 'client-key.pem', 'client-key-password',
+            ScopedSicoobCredentials::PAYMENT_ORIGIN_FILE] as $name) {
             $hash = is_file("$dir/$name") ? @hash_file('sha256', "$dir/$name") : false;
             $parts[] = $name . ':' . ($hash === false ? 'missing' : $hash);
         }
@@ -163,6 +167,45 @@ final class SicoobOAuthStatementReader implements SicoobStatementReader, SicoobP
     public function pixRefundStatus(string $endToEndId, string $refundId): array {
         $this->guard();
         return $this->client->pixRefundStatus($endToEndId, $refundId);
+    }
+
+    public function paymentOrigin(): array {
+        ($this->assertGeneration)();
+        if ($this->paymentOriginFile === null) {
+            throw new DomainException('bank_payment_origin_not_configured');
+        }
+        $json = @file_get_contents($this->paymentOriginFile, false, null, 0, 4097);
+        if (!is_string($json)) {
+            throw new DomainException('bank_payment_origin_invalid');
+        }
+        return SicoobPaymentOrigin::fromJson($json, $this->accountNumber);
+    }
+
+    public function pixPaymentBatch(string $batchId): array {
+        $this->guard();
+        return $this->client->pixPaymentBatch($batchId);
+    }
+
+    public function sendPixPaymentBatch(string $batchId, array $body): array {
+        try {
+            $this->guard();
+        } catch (\Throwable) {
+            throw new DomainException('bank_pix_payment_not_sent');
+        }
+        try {
+            return $this->client->sendPixPaymentBatch($batchId, $body);
+        } catch (DomainException $e) {
+            // The exchange guard refuses a changed credential before anything is sent.
+            if ($e->getMessage() === 'bank_credential_generation_changed') {
+                throw new DomainException('bank_pix_payment_not_sent');
+            }
+            throw $e;
+        }
+    }
+
+    public function pixPayment(string $endToEndId): array {
+        $this->guard();
+        return $this->client->pixPayment($endToEndId);
     }
 
     /** Same credential-generation and certificate-expiry gate before every outgoing call. */
