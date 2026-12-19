@@ -57,6 +57,10 @@ $provider = $providers['sicoob'];
 // With a core that offers the Pix capability the registered provider is the Pix wrapper,
 // which delegates statements to SicoobProvider unchanged.
 $check(match (true) {
+    interface_exists(\OCA\LibreFinance\Domain\Banking\Providers\ChargeProviderInterface::class)
+        && interface_exists(\OCA\LibreFinance\Domain\Banking\Providers\BalanceProviderInterface::class)
+        && interface_exists(\OCA\LibreFinance\Domain\Banking\Providers\PixProviderInterface::class)
+        => $provider instanceof \OCA\LibreFinanceSicoob\Provider\SicoobChargeProvider,
     interface_exists(\OCA\LibreFinance\Domain\Banking\Providers\BalanceProviderInterface::class)
         && interface_exists(\OCA\LibreFinance\Domain\Banking\Providers\PixProviderInterface::class)
         => $provider instanceof \OCA\LibreFinanceSicoob\Provider\SicoobBalanceProvider,
