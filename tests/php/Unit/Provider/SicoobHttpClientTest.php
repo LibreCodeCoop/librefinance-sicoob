@@ -220,6 +220,16 @@ final class SicoobHttpClientTest extends TestCase {
         $c->pixReceived(new \DateTimeImmutable('2026-12-19T00:00:00Z'), new \DateTimeImmutable('2026-12-20T00:00:00Z'));
     }
 
+    public function testPixContradictoryPageCountFailsClosed(): void {
+        $log = [];
+        $c = new SicoobHttpClient($this->config(), $this->exchange([self::TOKEN,
+            ['status' => 200, 'body' => '{"parametros":{"paginacao":{"quantidadeDePaginas":0}},"pix":[]}'],
+            ['status' => 200, 'body' => '{"parametros":{"paginacao":{"quantidadeDePaginas":0}},"pix":[{"endToEndId":"A"}]}']], $log));
+        $this->assertSame([], $c->pixReceived(new \DateTimeImmutable('2026-12-19T00:00:00Z'), new \DateTimeImmutable('2026-12-20T00:00:00Z')));
+        $this->expectExceptionObject(new RuntimeException('bank_api_response_invalid'));
+        $c->pixReceived(new \DateTimeImmutable('2026-12-19T00:00:00Z'), new \DateTimeImmutable('2026-12-20T00:00:00Z'));
+    }
+
     public function testPixEmptyWindowAndMissingList(): void {
         $log = [];
         $c = new SicoobHttpClient($this->config(), $this->exchange([self::TOKEN,

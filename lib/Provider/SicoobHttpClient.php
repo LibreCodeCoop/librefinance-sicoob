@@ -168,6 +168,10 @@ final class SicoobHttpClient {
             if ($pages !== null && !is_int($pages)) {
                 throw new RuntimeException('bank_api_response_invalid');
             }
+            // A negative count, or zero pages that still carry items, contradicts itself.
+            if ($pages !== null && ($pages < 0 || ($pages === 0 && $pix !== []))) {
+                throw new RuntimeException('bank_api_response_invalid');
+            }
             // Without a page count only a short page proves the window is complete.
             if ($pages === null ? count($pix) < 100 : $page + 1 >= $pages) {
                 return $items;
