@@ -57,7 +57,13 @@ final class SicoobHttpClient {
     private string $cobrancaBaseUrl;
     private Closure $exchange;
     private Closure $pause;
-    private ?int $lastPaymentCall = null;
+    /**
+     * End of the last Pix Pagamentos call per client id, for the whole process: the core builds a
+     * new reader (and client) for every provider call, so per-instance pacing would not space two
+     * payments of one batch run.
+     * @var array<string,int> hrtime nanoseconds
+     */
+    private static array $lastPaymentCalls = [];
 
     /**
      * @param array<string,string> $config
@@ -323,6 +329,11 @@ final class SicoobHttpClient {
         return $this->pixPayments('GET', '/pagamentos/pix/' . $endToEndId, null, self::PIX_PAYMENTS_READ_SCOPE);
     }
 
+    /** Test seam: forget the process-wide Pix Pagamentos pacing (it only ever adds waits). */
+    public static function forgetPaymentPacingForTests(): void {
+        self::$lastPaymentCalls = [];
+    }
+
     private static function uuid(string $value): string {
         if (!preg_match(self::UUID_V4_PATTERN, $value)) {
             throw new InvalidArgumentException('invalid_pix_payment_batch_id');
@@ -340,8 +351,9 @@ final class SicoobHttpClient {
         $call = function () use ($method, $path, $json, $scope, &$token): array {
             $bearer = $token ?? ($json !== null ? $this->paymentWriteToken() : $this->accessToken($scope));
             $token = null;
-            if ($this->lastPaymentCall !== null) {
-                $waited = intdiv(hrtime(true) - $this->lastPaymentCall, 1000);
+            $last = self::$lastPaymentCalls[$this->config['CLIENT_ID']] ?? null;
+            if ($last !== null) {
+                $waited = intdiv(hrtime(true) - $last, 1000);
                 if ($waited < self::PIX_PAYMENTS_MIN_INTERVAL_US) {
                     ($this->pause)(self::PIX_PAYMENTS_MIN_INTERVAL_US - $waited);
                 }
@@ -354,7 +366,7 @@ final class SicoobHttpClient {
             try {
                 return $this->request($method, $this->pixPaymentsBaseUrl . $path, $headers, $json, false, true);
             } finally {
-                $this->lastPaymentCall = hrtime(true);
+                self::$lastPaymentCalls[$this->config['CLIENT_ID']] = hrtime(true);
             }
         };
         try {

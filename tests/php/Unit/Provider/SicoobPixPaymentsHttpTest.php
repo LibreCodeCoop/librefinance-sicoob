@@ -22,6 +22,10 @@ final class SicoobPixPaymentsHttpTest extends TestCase {
     private const TOKEN = ['status' => 200, 'body' => '{"access_token":"synthetic-token","expires_in":300}'];
     private const BODY = ['lote' => [['idItem' => '3f1c3a4b-5d6e-4f70-8a9b-0c1d2e3f4a5b', 'valor' => '0,01', 'meioIniciacao' => 'CHAVE']]];
 
+    protected function setUp(): void {
+        SicoobHttpClient::forgetPaymentPacingForTests();
+    }
+
     private function config(array $over = []): array {
         return $over + [
             'MODE' => 'production', 'CLIENT_ID' => 'synthetic-client', 'ACCOUNT_NUMBER' => '12345',
@@ -69,6 +73,26 @@ final class SicoobPixPaymentsHttpTest extends TestCase {
         $this->assertCount(1, $pauses, 'the second call waits for the 1 request/second limit');
         $this->assertGreaterThan(0, $pauses[0]);
         $this->assertLessThanOrEqual(SicoobHttpClient::PIX_PAYMENTS_MIN_INTERVAL_US, $pauses[0]);
+    }
+
+    public function testSpacingHoldsAcrossClientsOfOneApplication(): void {
+        // The core builds a new reader for every provider call: two payments of one run use two clients.
+        $log = [];
+        $pauses = [];
+        $this->client([self::TOKEN, ['status' => 202, 'body' => '']], $log, $pauses)->sendPixPaymentBatch(self::BATCH, self::BODY);
+        $this->assertSame([], $pauses);
+        try {
+            $this->client([self::TOKEN, ['status' => 404, 'body' => '']], $log, $pauses)->pixPaymentBatch(self::BATCH);
+        } catch (SicoobHttpFailure) {
+        }
+        $this->assertCount(1, $pauses, 'a new client of the same application still waits');
+        $other = [];
+        try {
+            $this->client([self::TOKEN, ['status' => 404, 'body' => '']], $log, $other, ['CLIENT_ID' => 'other-client'])
+                ->pixPaymentBatch(self::BATCH);
+        } catch (SicoobHttpFailure) {
+        }
+        $this->assertSame([], $other, 'another application has its own limit');
     }
 
     public function testConfiguredBaseUrlMustBeSicoob(): void {

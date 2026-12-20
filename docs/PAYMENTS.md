@@ -156,9 +156,13 @@ API to cancel a scheduled Pix; both happen in the bank's own channels.
 
 ## Limits
 
-- Pix Pagamentos allows **1 request per second**. Calls of one reader are
-  spaced by about 1 s. A send takes up to three or four calls, so a few seconds
-  per payment. A 429 is reported, never retried here.
+- Pix Pagamentos allows **1 request per second**. Calls of one Sicoob
+  application (client id) are spaced by about 1 s across all readers of the PHP
+  process, because the core builds a new reader for every provider call.
+  Separate processes (a manual refresh during the scheduled run) are not
+  coordinated; the bank then answers 429. A send takes three calls (lookup,
+  `POST`, read back) plus one more once processed, so about 3 to 4 seconds per
+  payment. A 429 is reported, never retried here.
 - 1 to 10 items per batch (this provider sends 1).
 - `descricao` up to 140 characters; `nome` with the character rule above.
 
