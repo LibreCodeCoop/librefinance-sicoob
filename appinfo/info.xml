@@ -6,7 +6,7 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 <info xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="https://apps.nextcloud.com/schema/apps/info.xsd">
   <id>librefinance_sicoob</id>
   <name>LibreFinance Sicoob Connector</name>
-  <summary>Optional Sicoob connector for LibreFinance: statements, received Pix, Pix refunds, balance, invoice charges by Pix or boleto and outgoing Pix.</summary>
+  <summary>Optional Sicoob connector for LibreFinance: statements, Pix, refunds, balance, invoice charges and outgoing Pix.</summary>
   <description>Optional native Nextcloud extension registering a read-only Sicoob provider with LibreFinance. It fails closed until an authorized worker supplies a scoped reader; an optional Pix webhook only triggers a re-read of recent statement days. With a core that offers the Pix capability it also lists received Pix and refunds one on an explicit manager request; with the charge capability it charges invoices by Pix (with txid) or registered boleto, and a boleto payment webhook triggers a re-read of open charges. With a core that offers the outbound payment contract it sends Pix (by key or bank data, optionally scheduled by date) that LibreFinance approved. No TED and no posting.</description>
   <version>0.6.0</version>
   <licence>AGPL-3.0-or-later</licence>
