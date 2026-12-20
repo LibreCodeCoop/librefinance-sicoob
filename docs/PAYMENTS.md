@@ -4,11 +4,35 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 -->
 # Outgoing Pix (Pix Pagamentos v3)
 
-When the installed LibreFinance core offers `OutboundPaymentProviderInterface`,
-the connector registers `SicoobPixPaymentProvider`. It sends Pix from the
-connection's own account through Sicoob's **Pix Pagamentos v3** API, with the
-same scoped mTLS credentials as statements and received Pix. Statements,
-received Pix and refunds are delegated unchanged (see [PIX.md](PIX.md)).
+When the installed LibreFinance core offers `OutboundPaymentProviderInterface`
+(and the balance and charge capabilities before it), the connector registers
+`SicoobPixPaymentProvider`. It sends Pix from the connection's own account
+through Sicoob's **Pix Pagamentos v3** API, with the same scoped mTLS
+credentials as statements and received Pix. Statements, received Pix, refunds,
+the balance and charges are delegated unchanged (see [PIX.md](PIX.md) and
+[CHARGES.md](CHARGES.md)).
+
+## Registration
+
+The core resolves one provider object per provider id and checks `instanceof`
+for each optional capability. PHP cannot implement an interface only when it
+exists, so each capability is a small wrapper around the previous one, and the
+listener registers the wrapper that ends the longest chain the installed core
+supports, in the order the core gained the interfaces:
+
+| Core offers | Registered | Adds |
+|---|---|---|
+| none of the below | `SicoobProvider` | statements |
+| `PixProviderInterface` | `SicoobPixProvider` | received Pix, refunds |
+| + `BalanceProviderInterface` | `SicoobBalanceProvider` | current balance |
+| + `ChargeProviderInterface` | `SicoobChargeProvider` | charges |
+| + `OutboundPaymentProviderInterface` | `SicoobPixPaymentProvider` | outgoing Pix |
+
+The chain stops at the first interface the core lacks, so an older core keeps
+working with fewer capabilities. Every core with the outbound payment contract
+also has the other three. Nextcloud cannot declare a dependency between apps,
+so `info.xml` names no core version; outgoing Pix needs a core that includes
+the outbound payment contract (LibreFinance 0.18.63 or later is known to).
 
 The core decides what to pay, records it and asks for approval before any
 call. This app only talks to the bank.

@@ -40,12 +40,21 @@ final class SicoobHttpClient {
     public const UUID_V4_PATTERN = '/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/D';
     /** Pix end-to-end id; the ISPB part may be alphanumeric. */
     public const END_TO_END_ID_PATTERN = '/^[ED][0-9A-Z]{8}[0-9]{12}[A-Za-z0-9]{11}$/D';
+    public const DEFAULT_COBRANCA_API_URL = 'https://api.sicoob.com.br/cobranca-bancaria/v3';
+    /** Pix charge kinds (BACEN /cob immediate, /cobv with due date) and their read/write scopes. */
+    public const CHARGE_SCOPES = ['cob' => ['cob.read', 'cob.write'], 'cobv' => ['cobv.read', 'cobv.write']];
+    public const BOLETO_READ_SCOPE = 'boletos_consulta';
+    public const BOLETO_CREATE_SCOPE = 'boletos_inclusao';
+    public const BOLETO_CHANGE_SCOPE = 'boletos_alteracao';
+    public const WEBHOOK_READ_SCOPE = 'webhooks_consulta';
+    public const WEBHOOK_CREATE_SCOPE = 'webhooks_inclusao';
     private const HOSTS = ['auth.sicoob.com.br', 'api.sicoob.com.br'];
 
     /** @var array<string,array{token:string,until:int}> */
     private array $tokens = [];
     private string $pixBaseUrl;
     private string $pixPaymentsBaseUrl;
+    private string $cobrancaBaseUrl;
     private Closure $exchange;
     private Closure $pause;
     private ?int $lastPaymentCall = null;
@@ -65,7 +74,8 @@ final class SicoobHttpClient {
         }
         $config['PIX_API_URL'] = ($config['PIX_API_URL'] ?? '') !== '' ? $config['PIX_API_URL'] : self::DEFAULT_PIX_API_URL;
         $config['PIX_PAYMENTS_URL'] = ($config['PIX_PAYMENTS_URL'] ?? '') !== '' ? $config['PIX_PAYMENTS_URL'] : self::DEFAULT_PIX_PAYMENTS_URL;
-        foreach (['AUTH_URL', 'API_BASE_URL', 'PIX_API_URL', 'PIX_PAYMENTS_URL'] as $key) {
+        $config['COBRANCA_API_URL'] = ($config['COBRANCA_API_URL'] ?? '') !== '' ? $config['COBRANCA_API_URL'] : self::DEFAULT_COBRANCA_API_URL;
+        foreach (['AUTH_URL', 'API_BASE_URL', 'PIX_API_URL', 'PIX_PAYMENTS_URL', 'COBRANCA_API_URL'] as $key) {
             $p = parse_url((string)($config[$key] ?? ''));
             if (!is_array($p) || ($p['scheme'] ?? '') !== 'https' || !in_array(strtolower((string)($p['host'] ?? '')), self::HOSTS, true)
                 || isset($p['port']) || isset($p['user']) || isset($p['pass']) || isset($p['query']) || isset($p['fragment'])) {
@@ -74,6 +84,7 @@ final class SicoobHttpClient {
         }
         $this->pixBaseUrl = rtrim($config['PIX_API_URL'], '/');
         $this->pixPaymentsBaseUrl = rtrim($config['PIX_PAYMENTS_URL'], '/');
+        $this->cobrancaBaseUrl = rtrim($config['COBRANCA_API_URL'], '/');
         $this->exchange = $exchange ?? Closure::fromCallable(new SicoobTransport());
         $this->pause = $pause ?? static function (int $microseconds): void {
             usleep($microseconds);
@@ -110,6 +121,10 @@ final class SicoobHttpClient {
         }
         if ($payment && trim($body) === '') {
             // Pix Pagamentos accepts a batch with 202 and no body; callers validate what they read.
+            return [];
+        }
+        if (trim($body) === '') {
+            // A command without a body (boleto write-off answers 204). Callers that need fields fail closed on [].
             return [];
         }
         try {
@@ -164,6 +179,30 @@ final class SicoobHttpClient {
             return $call();
         } catch (SicoobHttpFailure $e) {
             // A 401 may mean early token invalidation: one retry with a fresh token; never for 403/429/5xx.
+            if ($e->status !== 401) {
+                throw $e;
+            }
+            unset($this->tokens[self::SCOPE]);
+            return $call();
+        }
+    }
+
+    /** @return array<string,mixed> Current balance of the configured account (GET /saldo, read-only scope). */
+    public function balance(): array {
+        $account = (string)($this->config['ACCOUNT_NUMBER'] ?? '');
+        if (!preg_match('/^[0-9]+$/D', $account)) {
+            throw new RuntimeException('bank_account_identity_invalid');
+        }
+        $url = rtrim($this->config['API_BASE_URL'], '/') . '/saldo?' . http_build_query(['numeroContaCorrente' => $account]);
+        $call = fn(): array => $this->request('GET', $url, [
+            'Authorization: Bearer ' . $this->accessToken(),
+            'client_id: ' . $this->config['CLIENT_ID'],
+            'Accept: application/json',
+        ], null, true);
+        try {
+            return $call();
+        } catch (SicoobHttpFailure $e) {
+            // Same single retry on 401 as statements; never for 403/429/5xx.
             if ($e->status !== 401) {
                 throw $e;
             }
@@ -330,6 +369,131 @@ final class SicoobHttpClient {
         }
     }
 
+    /** @return array{pixKey:?string,boletoClientNumber:?string} charge settings provisioned beside the credential */
+    public function chargeSettings(): array {
+        $pix = (string)($this->config['PIX_KEY'] ?? '');
+        $client = (string)($this->config['BOLETO_CLIENT_NUMBER'] ?? '');
+        return ['pixKey' => $pix !== '' ? $pix : null, 'boletoClientNumber' => $client !== '' ? $client : null];
+    }
+
+    /**
+     * Create a Pix charge (BACEN PUT /cob/{txid} or /cobv/{txid}). Collects money, never
+     * moves it out. The txid makes it idempotent at the bank. A failure to get the write
+     * token is reported as bank_charge_not_sent, because nothing reached the bank then.
+     * @param array<string,mixed> $body
+     * @return array<string,mixed>
+     */
+    public function pixChargeCreate(string $kind, string $txid, array $body): array {
+        [, $write] = self::chargeScopes($kind);
+        $path = '/' . $kind . '/' . self::txid($txid);
+        try {
+            $token = $this->accessToken($write);
+        } catch (\Throwable) {
+            throw new RuntimeException('bank_charge_not_sent');
+        }
+        return $this->pix('PUT', $path, $body, $write, $token);
+    }
+
+    /** @return array<string,mixed> One Pix charge (BACEN GET /cob/{txid} or /cobv/{txid}). */
+    public function pixCharge(string $kind, string $txid): array {
+        [$read] = self::chargeScopes($kind);
+        return $this->pix('GET', '/' . $kind . '/' . self::txid($txid), null, $read);
+    }
+
+    /** @return array<string,mixed> Cancel an open Pix charge (BACEN PATCH status REMOVIDA_PELO_USUARIO_RECEBEDOR). */
+    public function pixChargeCancel(string $kind, string $txid): array {
+        [, $write] = self::chargeScopes($kind);
+        return $this->pix('PATCH', '/' . $kind . '/' . self::txid($txid), ['status' => 'REMOVIDA_PELO_USUARIO_RECEBEDOR'], $write);
+    }
+
+    /**
+     * Register a boleto (Cobrança Bancária v3 POST /boletos). The bank has no request
+     * key: a lost answer is recovered by the boleto's seuNumero (boletosByPayer).
+     * @param array<string,mixed> $body
+     * @return array<string,mixed>
+     */
+    public function boletoCreate(array $body): array {
+        try {
+            $token = $this->accessToken(self::BOLETO_CREATE_SCOPE);
+        } catch (\Throwable) {
+            throw new RuntimeException('bank_charge_not_sent');
+        }
+        return $this->api($this->cobrancaBaseUrl, 'POST', '/boletos', $body, self::BOLETO_CREATE_SCOPE, $token);
+    }
+
+    /** @return array<string,mixed> One boleto by its nosso número (GET /boletos). */
+    public function boleto(string $clientNumber, string $nossoNumero): array {
+        return $this->api($this->cobrancaBaseUrl, 'GET', '/boletos?' . http_build_query([
+            'numeroCliente' => self::digits($clientNumber, 10), 'codigoModalidade' => 1,
+            'nossoNumero' => self::digits($nossoNumero, 20)]), null, self::BOLETO_READ_SCOPE);
+    }
+
+    /**
+     * Boletos of one payer in one situation (1 open, 2 written off, 3 paid) due in [$from, $to].
+     * @return array<string,mixed>
+     */
+    public function boletosByPayer(string $clientNumber, string $taxId, int $situation, string $from, string $to): array {
+        if (!in_array($situation, [1, 2, 3], true) || !self::isDate($from) || !self::isDate($to)
+            || !preg_match('/^(?:[0-9]{11}|[0-9]{14})$/D', $taxId)) {
+            throw new InvalidArgumentException('invalid_boleto_query');
+        }
+        return $this->api($this->cobrancaBaseUrl, 'GET', '/pagadores/' . $taxId . '/boletos?' . http_build_query([
+            'numeroCliente' => self::digits($clientNumber, 10), 'codigoSituacao' => $situation,
+            'dataInicio' => $from, 'dataFim' => $to]), null, self::BOLETO_READ_SCOPE);
+    }
+
+    /** @return array<string,mixed> Write off an open boleto so it can no longer be paid (POST /boletos/{n}/baixar). */
+    public function boletoCancel(string $clientNumber, string $nossoNumero): array {
+        return $this->api($this->cobrancaBaseUrl, 'POST', '/boletos/' . self::digits($nossoNumero, 20) . '/baixar', [
+            'numeroCliente' => (int)self::digits($clientNumber, 10), 'codigoModalidade' => 1], self::BOLETO_CHANGE_SCOPE);
+    }
+
+    /** @return array<string,mixed> Boleto payment webhooks registered for the contract (GET /webhooks). */
+    public function boletoWebhooks(string $clientNumber): array {
+        return $this->api($this->cobrancaBaseUrl, 'GET', '/webhooks?' . http_build_query([
+            'numeroCliente' => self::digits($clientNumber, 10), 'codigoTipoMovimento' => 7]), null, self::WEBHOOK_READ_SCOPE);
+    }
+
+    /** @return array<string,mixed> Register the boleto payment webhook (POST /webhooks, movement 7 = payment). */
+    public function registerBoletoWebhook(string $clientNumber, string $url, string $email): array {
+        $p = parse_url($url);
+        if (!is_array($p) || ($p['scheme'] ?? '') !== 'https' || !isset($p['host']) || strlen($url) > 500
+            || filter_var($email, FILTER_VALIDATE_EMAIL) === false) {
+            throw new InvalidArgumentException('invalid_boleto_webhook');
+        }
+        return $this->api($this->cobrancaBaseUrl, 'POST', '/webhooks', [
+            'url' => $url, 'codigoTipoMovimento' => 7, 'codigoPeriodoMovimento' => 1, 'email' => $email,
+            'numeroCliente' => (int)self::digits($clientNumber, 10)], self::WEBHOOK_CREATE_SCOPE);
+    }
+
+    /** @return array{0:string,1:string} */
+    private static function chargeScopes(string $kind): array {
+        $scopes = self::CHARGE_SCOPES[$kind] ?? null;
+        if ($scopes === null) {
+            throw new InvalidArgumentException('invalid_pix_charge_kind');
+        }
+        return $scopes;
+    }
+
+    private static function txid(string $value): string {
+        if (!preg_match('/^[A-Za-z0-9]{26,35}$/D', $value)) {
+            throw new InvalidArgumentException('invalid_pix_txid');
+        }
+        return $value;
+    }
+
+    private static function digits(string $value, int $max): string {
+        if (!preg_match('/^[0-9]{1,' . $max . '}$/D', $value)) {
+            throw new InvalidArgumentException('invalid_boleto_identity');
+        }
+        return $value;
+    }
+
+    private static function isDate(string $value): bool {
+        $d = DateTimeImmutable::createFromFormat('!Y-m-d', $value);
+        return $d !== false && $d->format('Y-m-d') === $value;
+    }
+
     private static function e2e(string $value): string {
         if (!preg_match('/^[ED][0-9]{20}[A-Za-z0-9]{11}$/D', $value)) {
             throw new InvalidArgumentException('invalid_pix_end_to_end_id');
@@ -345,11 +509,19 @@ final class SicoobHttpClient {
     }
 
     /**
-     * @param array<string,string>|null $json JSON body (PUT only)
+     * @param array<string,mixed>|null $json JSON body (PUT only)
      * @return array<string,mixed>
      */
     private function pix(string $method, string $path, ?array $json, string $scope, ?string $token = null): array {
-        $call = function () use ($method, $path, $json, $scope, &$token): array {
+        return $this->api($this->pixBaseUrl, $method, $path, $json, $scope, $token);
+    }
+
+    /**
+     * @param array<string,mixed>|null $json JSON body
+     * @return array<string,mixed>
+     */
+    private function api(string $base, string $method, string $path, ?array $json, string $scope, ?string $token = null): array {
+        $call = function () use ($base, $method, $path, $json, $scope, &$token): array {
             // The first attempt uses the token already obtained, so no token call sits between it and the request.
             $bearer = $token ?? $this->accessToken($scope);
             $token = null;
@@ -358,12 +530,13 @@ final class SicoobHttpClient {
             if ($json !== null) {
                 $headers[] = 'Content-Type: application/json';
             }
-            return $this->request($method, $this->pixBaseUrl . $path, $headers, $json, false);
+            return $this->request($method, $base . $path, $headers, $json, false);
         };
         try {
             return $call();
         } catch (SicoobHttpFailure $e) {
-            // Same single retry on 401 as statements; safe for the refund PUT because its id is idempotent.
+            // Same single retry on 401 as statements: a 401 is refused before the bank acts, and the
+            // refund and Pix charge PUTs are idempotent by their ids anyway.
             if ($e->status !== 401) {
                 throw $e;
             }

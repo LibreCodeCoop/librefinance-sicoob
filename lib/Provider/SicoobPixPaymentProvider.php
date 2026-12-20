@@ -11,8 +11,11 @@ use Closure;
 use DateTimeImmutable;
 use DateTimeZone;
 use DomainException;
+use OCA\LibreFinance\Domain\Banking\Providers\BalanceProviderInterface;
 use OCA\LibreFinance\Domain\Banking\Providers\BankConnectionContext;
 use OCA\LibreFinance\Domain\Banking\Providers\BankProviderInterface;
+use OCA\LibreFinance\Domain\Banking\Providers\ChargeProviderInterface;
+use OCA\LibreFinance\Domain\Banking\Providers\ChargeRequest;
 use OCA\LibreFinance\Domain\Banking\Providers\OutboundPayment;
 use OCA\LibreFinance\Domain\Banking\Providers\OutboundPaymentException;
 use OCA\LibreFinance\Domain\Banking\Providers\OutboundPaymentProviderInterface;
@@ -22,6 +25,8 @@ use OCA\LibreFinance\Domain\Banking\Providers\PaymentReceipt;
 use OCA\LibreFinance\Domain\Banking\Providers\PixKeyOwner;
 use OCA\LibreFinance\Domain\Banking\Providers\PixProviderInterface;
 use OCA\LibreFinance\Domain\Banking\Providers\PixRefund;
+use OCA\LibreFinance\Domain\Banking\Providers\ProviderBalance;
+use OCA\LibreFinance\Domain\Banking\Providers\ProviderCharge;
 use OCA\LibreFinance\Domain\Banking\Providers\ReceivedPix;
 use RuntimeException;
 use Throwable;
@@ -29,8 +34,9 @@ use Throwable;
 /**
  * Sicoob provider with the core outbound payment capability (Pix Pagamentos v3):
  * Pix by key (CHAVE) and by bank data (MANUAL), with bank scheduling by date.
- * Statements, received Pix and refunds are delegated to SicoobPixProvider unchanged.
- * Registered only when the installed core offers OutboundPaymentProviderInterface.
+ * Statements, received Pix, refunds, the balance and charges are delegated to
+ * SicoobChargeProvider unchanged. Registered only when the installed core offers
+ * OutboundPaymentProviderInterface (and, before it, the charge capability).
  *
  * One payment is one batch ("lote") of one item. The batch and item UUIDs are
  * derived only from the request key, so a retry reaches the bank with the same
@@ -39,7 +45,8 @@ use Throwable;
  * Not offered by the bank API: DICT key lookup, receipts, cancelling a scheduled
  * Pix and TED. See docs/PAYMENTS.md.
  */
-final class SicoobPixPaymentProvider implements BankProviderInterface, PixProviderInterface, OutboundPaymentProviderInterface {
+final class SicoobPixPaymentProvider implements BankProviderInterface, PixProviderInterface, BalanceProviderInterface,
+    ChargeProviderInterface, OutboundPaymentProviderInterface {
     public const BATCH_NAMESPACE = 'sicoob-lote';
     public const ITEM_NAMESPACE = 'sicoob-item';
     public const BANK_TIMEZONE = 'America/Sao_Paulo';
@@ -51,43 +58,63 @@ final class SicoobPixPaymentProvider implements BankProviderInterface, PixProvid
      * @param ?Closure():int $clock Unix time; defaults to time().
      */
     public function __construct(
-        private readonly SicoobPixProvider $pix,
+        private readonly SicoobChargeProvider $charges,
         private readonly Closure $readerResolver,
         private readonly ?Closure $clock = null,
     ) {
     }
 
     public function appId(): string {
-        return $this->pix->appId();
+        return $this->charges->appId();
     }
 
     public function id(): string {
-        return $this->pix->id();
+        return $this->charges->id();
     }
 
     public function name(): string {
-        return $this->pix->name();
+        return $this->charges->name();
     }
 
     public function fetch(BankConnectionContext $context, DateTimeImmutable $from, DateTimeImmutable $through): iterable {
-        return $this->pix->fetch($context, $from, $through);
+        return $this->charges->fetch($context, $from, $through);
     }
 
     public function receivedPix(BankConnectionContext $context, DateTimeImmutable $from, DateTimeImmutable $through): array {
-        return $this->pix->receivedPix($context, $from, $through);
+        return $this->charges->receivedPix($context, $from, $through);
     }
 
     public function receivedPixById(BankConnectionContext $context, string $endToEndId): ?ReceivedPix {
-        return $this->pix->receivedPixById($context, $endToEndId);
+        return $this->charges->receivedPixById($context, $endToEndId);
     }
 
     public function refundPix(BankConnectionContext $context, string $endToEndId, string $refundId,
         int $amountCents, string $description): PixRefund {
-        return $this->pix->refundPix($context, $endToEndId, $refundId, $amountCents, $description);
+        return $this->charges->refundPix($context, $endToEndId, $refundId, $amountCents, $description);
     }
 
     public function pixRefund(BankConnectionContext $context, string $endToEndId, string $refundId): PixRefund {
-        return $this->pix->pixRefund($context, $endToEndId, $refundId);
+        return $this->charges->pixRefund($context, $endToEndId, $refundId);
+    }
+
+    public function currentBalance(BankConnectionContext $context): ProviderBalance {
+        return $this->charges->currentBalance($context);
+    }
+
+    public function chargeMethods(BankConnectionContext $context): array {
+        return $this->charges->chargeMethods($context);
+    }
+
+    public function createCharge(BankConnectionContext $context, ChargeRequest $request): ProviderCharge {
+        return $this->charges->createCharge($context, $request);
+    }
+
+    public function charge(BankConnectionContext $context, ChargeRequest $request, ?string $providerRef): ?ProviderCharge {
+        return $this->charges->charge($context, $request, $providerRef);
+    }
+
+    public function cancelCharge(BankConnectionContext $context, ChargeRequest $request, ?string $providerRef): ProviderCharge {
+        return $this->charges->cancelCharge($context, $request, $providerRef);
     }
 
     /** Pix by key and by bank data, bank scheduling by date; empty when the connection has no payment origin. */

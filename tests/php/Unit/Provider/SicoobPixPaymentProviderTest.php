@@ -15,6 +15,8 @@ use OCA\LibreFinance\Domain\Banking\Providers\OutboundPaymentException;
 use OCA\LibreFinance\Domain\Banking\Providers\OutboundPaymentProviderInterface;
 use OCA\LibreFinance\Domain\Banking\Providers\OutboundPaymentResult;
 use OCA\LibreFinance\Domain\Banking\Providers\PaymentDestination;
+use OCA\LibreFinanceSicoob\Provider\SicoobBalanceProvider;
+use OCA\LibreFinanceSicoob\Provider\SicoobChargeProvider;
 use OCA\LibreFinanceSicoob\Provider\SicoobHttpFailure;
 use OCA\LibreFinanceSicoob\Provider\SicoobPixPaymentProvider;
 use OCA\LibreFinanceSicoob\Provider\SicoobPixPaymentReader;
@@ -83,8 +85,14 @@ final class SicoobPixPaymentProviderTest extends TestCase {
             }
         };
         $resolver = static fn () => $reader;
-        return new SicoobPixPaymentProvider(new SicoobPixProvider(new SicoobProvider($resolver, true), $resolver), $resolver,
+        return new SicoobPixPaymentProvider(self::chain($resolver), $resolver,
             static fn (): int => (int)strtotime('2026-12-19T15:00:00Z')); // 12:00 in Sao Paulo
+    }
+
+    /** The registered chain below the payment wrapper: statements, Pix, balance and charges. */
+    private static function chain(\Closure $resolver): SicoobChargeProvider {
+        return new SicoobChargeProvider(new SicoobBalanceProvider(new SicoobPixProvider(new SicoobProvider($resolver, true), $resolver),
+            $resolver), $resolver);
     }
 
     /** @return array<string,string> */
@@ -131,6 +139,28 @@ final class SicoobPixPaymentProviderTest extends TestCase {
         } catch (OutboundPaymentException $e) {
             $this->assertSame($code, $e->getMessage());
         }
+    }
+
+    public function testKeepsEveryCapabilityOfTheChainBelowIt(): void {
+        $p = $this->provider([]);
+        $this->assertInstanceOf(\OCA\LibreFinance\Domain\Banking\Providers\PixProviderInterface::class, $p);
+        $this->assertInstanceOf(\OCA\LibreFinance\Domain\Banking\Providers\BalanceProviderInterface::class, $p);
+        $this->assertInstanceOf(\OCA\LibreFinance\Domain\Banking\Providers\ChargeProviderInterface::class, $p);
+        // Delegated unchanged: a reader without the balance or charge calls fails exactly as the chain does.
+        $resolver = static fn () => null;
+        $chain = self::chain($resolver);
+        $wrapped = new SicoobPixPaymentProvider($chain, $resolver);
+        $code = static function (callable $call): string {
+            try {
+                $call();
+            } catch (Throwable $e) {
+                return $e->getMessage();
+            }
+            return 'no exception';
+        };
+        $this->assertSame($code(fn () => $chain->currentBalance($this->ctx())), $code(fn () => $wrapped->currentBalance($this->ctx())));
+        $this->assertSame('balance_provider_unavailable', $code(fn () => $wrapped->currentBalance($this->ctx())));
+        $this->assertSame($code(fn () => $chain->chargeMethods($this->ctx())), $code(fn () => $wrapped->chargeMethods($this->ctx())));
     }
 
     public function testCapabilitiesAreTheBanksAndNeedAnOrigin(): void {
@@ -313,7 +343,7 @@ final class SicoobPixPaymentProviderTest extends TestCase {
         $this->assertCode('payment_access_rejected', fn () => $p->paymentStatus($this->ctx(), self::KEY, null));
         $this->assertCode('payment_access_rejected', fn () => $this->provider([], $calls)->sendPayment($this->ctx(null), self::keyPayment()));
         $this->assertSame([], $calls);
-        $broken = new SicoobPixPaymentProvider(new SicoobPixProvider(new SicoobProvider(static fn () => null, true), static fn () => null),
+        $broken = new SicoobPixPaymentProvider(self::chain(static fn () => null),
             static fn () => throw new RuntimeException('bank_secret_mount_unavailable'));
         $this->assertCode('payment_not_sent', fn () => $broken->sendPayment($this->ctx(), self::keyPayment()));
         $this->assertCode('payment_provider_unavailable', fn () => $broken->paymentStatus($this->ctx(), self::KEY, null));
