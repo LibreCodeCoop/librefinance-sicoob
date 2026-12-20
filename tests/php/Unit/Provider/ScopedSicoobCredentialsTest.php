@@ -75,4 +75,28 @@ final class ScopedSicoobCredentialsTest extends TestCase {
             $this->assertFalse(ScopedSicoobCredentials::isPixKey($bad), $bad);
         }
     }
+
+    public function testPaymentOriginIsOptional(): void {
+        $this->assertArrayNotHasKey('PAYMENT_ORIGIN_FILE', $this->resolve());
+        $this->put('payment-origin.json', '{}');
+        $this->assertSame($this->root . '/sicoob/space-1/account-7/payment-origin.json', $this->resolve()['PAYMENT_ORIGIN_FILE']);
+    }
+
+    public function testUnsafePaymentOriginFailsClosed(): void {
+        $this->put('payment-origin.json', '{}', 0644);
+        $this->expectExceptionObject(new RuntimeException('bank_secret_permissions_unsafe'));
+        $this->resolve();
+    }
+
+    public function testLinkedPaymentOriginFailsClosed(): void {
+        file_put_contents($this->root . '/elsewhere.json', '{}');
+        chmod($this->root . '/elsewhere.json', 0600);
+        symlink($this->root . '/elsewhere.json', $this->root . '/sicoob/space-1/account-7/payment-origin.json');
+        try {
+            $this->resolve();
+            $this->fail('accepted a symlink');
+        } catch (RuntimeException $e) {
+            $this->assertSame('bank_secret_file_invalid', $e->getMessage());
+        }
+    }
 }

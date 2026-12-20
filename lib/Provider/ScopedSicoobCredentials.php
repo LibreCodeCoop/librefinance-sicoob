@@ -23,6 +23,8 @@ use RuntimeException;
  */
 final class ScopedSicoobCredentials {
     private const FILES = ['client-id', 'account-number', 'client.pem', 'client-key.pem', 'client-key-password'];
+    /** Optional per-account origin data for outgoing Pix (see docs/PAYMENTS.md). */
+    public const PAYMENT_ORIGIN_FILE = 'payment-origin.json';
     /**
      * Optional, non-secret charge settings kept beside the credential (same 0600 rule):
      * the Pix key that receives Pix charges and the boleto beneficiary contract number.
@@ -73,6 +75,19 @@ final class ScopedSicoobCredentials {
             }
             $paths[$name] = $path;
         }
+        // Optional, non-secret: the account's own data that outgoing Pix needs as origin.
+        $originPath = $dir . '/' . self::PAYMENT_ORIGIN_FILE;
+        $origin = null;
+        if (file_exists($originPath) || is_link($originPath)) {
+            if (is_link($originPath) || !is_file($originPath) || !is_readable($originPath)) {
+                throw new RuntimeException('bank_secret_file_invalid');
+            }
+            $perms = fileperms($originPath);
+            if ($perms === false || ($perms & 0077) !== 0) {
+                throw new RuntimeException('bank_secret_permissions_unsafe');
+            }
+            $origin = $originPath;
+        }
         $clientId = self::text($paths['client-id'], 256);
         $accountNumber = self::text($paths['account-number'], 40);
         if (!preg_match('/^[A-Za-z0-9._-]{1,256}$/D', $clientId)) {
@@ -99,6 +114,9 @@ final class ScopedSicoobCredentials {
                 throw new RuntimeException('bank_charge_setting_invalid');
             }
             $optional[$key] = $value;
+        }
+        if ($origin !== null) {
+            $optional['PAYMENT_ORIGIN_FILE'] = $origin;
         }
         return $optional + [
             'MODE' => 'production',

@@ -11,10 +11,12 @@ use OCA\LibreFinance\Domain\Banking\Providers\BalanceProviderInterface;
 use OCA\LibreFinance\Domain\Banking\Providers\RegisterBankProvidersEvent;
 use OCA\LibreFinance\Domain\Banking\Providers\BankConnectionContext;
 use OCA\LibreFinance\Domain\Banking\Providers\ChargeProviderInterface;
+use OCA\LibreFinance\Domain\Banking\Providers\OutboundPaymentProviderInterface;
 use OCA\LibreFinance\Domain\Banking\Providers\PixProviderInterface;
 use OCA\LibreFinanceSicoob\Provider\SicoobBalanceProvider;
 use OCA\LibreFinanceSicoob\Provider\SicoobChargeProvider;
 use OCA\LibreFinanceSicoob\Provider\SicoobOAuthStatementReader;
+use OCA\LibreFinanceSicoob\Provider\SicoobPixPaymentProvider;
 use OCA\LibreFinanceSicoob\Provider\SicoobPixProvider;
 use OCA\LibreFinanceSicoob\Provider\SicoobProvider;
 use OCP\EventDispatcher\Event;
@@ -31,8 +33,10 @@ final class BankProviderRegistrationListener implements IEventListener {
         // account reference and invalid windows fail closed with core provider codes.
         $resolver = static fn(BankConnectionContext $context) => SicoobOAuthStatementReader::forAuthorizedContext($context);
         $statements = new SicoobProvider($resolver, true);
-        // Pix (received list and refunds), the current balance and charges only where the installed
-        // core offers those capabilities.
+        // Each optional core capability is a decorator on the previous one, registered only where the
+        // installed core offers its interface, in the order the core gained them: Pix (received list
+        // and refunds), current balance, charges and outgoing Pix. Exactly one object is registered and
+        // it implements every capability interface of the chain it ends.
         if (!interface_exists(PixProviderInterface::class)) {
             $event->register($statements);
             return;
@@ -42,8 +46,14 @@ final class BankProviderRegistrationListener implements IEventListener {
             $event->register($pix);
             return;
         }
-        // Charges (Pix cob/cobv and boleto) on top of the balance capability, when the core offers them.
         $balance = new SicoobBalanceProvider($pix, $resolver);
-        $event->register(interface_exists(ChargeProviderInterface::class) ? new SicoobChargeProvider($balance, $resolver) : $balance);
+        if (!interface_exists(ChargeProviderInterface::class)) {
+            $event->register($balance);
+            return;
+        }
+        $charges = new SicoobChargeProvider($balance, $resolver);
+        $event->register(interface_exists(OutboundPaymentProviderInterface::class)
+            ? new SicoobPixPaymentProvider($charges, $resolver)
+            : $charges);
     }
 }

@@ -20,8 +20,9 @@ use RuntimeException;
 
 /**
  * OAuth2 client-credentials + mTLS client (production hosts only): statement reads
- * (conta-corrente) and the standard Pix API (received Pix and their refunds).
- * Each scope gets its own token, so a read never carries the Pix write scope.
+ * (conta-corrente), the standard Pix API (received Pix and their refunds) and
+ * Pix Pagamentos v3 (outgoing Pix in batches, "lotes").
+ * Each scope gets its own token, so a read never carries a write scope.
  */
 final class SicoobHttpClient {
     public const SCOPE = 'cco_consulta';
@@ -30,6 +31,15 @@ final class SicoobHttpClient {
     public const DEFAULT_PIX_API_URL = 'https://api.sicoob.com.br/pix/api/v2';
     /** Pages of 100 received Pix read for one window before failing closed. */
     public const PIX_MAX_PAGES = 20;
+    /** Pix Pagamentos (outgoing Pix): query and send scopes. */
+    public const PIX_PAYMENTS_READ_SCOPE = 'pixpagamentos_consulta';
+    public const PIX_PAYMENTS_WRITE_SCOPE = 'pixpagamentos_escrita';
+    public const DEFAULT_PIX_PAYMENTS_URL = 'https://api.sicoob.com.br/pix-pagamentos/v3';
+    /** Pix Pagamentos allows 1 request per second; calls of one client are spaced by this much. */
+    public const PIX_PAYMENTS_MIN_INTERVAL_US = 1_050_000;
+    public const UUID_V4_PATTERN = '/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/D';
+    /** Pix end-to-end id; the ISPB part may be alphanumeric. */
+    public const END_TO_END_ID_PATTERN = '/^[ED][0-9A-Z]{8}[0-9]{12}[A-Za-z0-9]{11}$/D';
     public const DEFAULT_COBRANCA_API_URL = 'https://api.sicoob.com.br/cobranca-bancaria/v3';
     /** Pix charge kinds (BACEN /cob immediate, /cobv with due date) and their read/write scopes. */
     public const CHARGE_SCOPES = ['cob' => ['cob.read', 'cob.write'], 'cobv' => ['cobv.read', 'cobv.write']];
@@ -43,11 +53,25 @@ final class SicoobHttpClient {
     /** @var array<string,array{token:string,until:int}> */
     private array $tokens = [];
     private string $pixBaseUrl;
+    private string $pixPaymentsBaseUrl;
     private string $cobrancaBaseUrl;
     private Closure $exchange;
+    private Closure $pause;
+    /**
+     * End of the last Pix Pagamentos call per client id, for the whole process: the core builds a
+     * new reader (and client) for every provider call, so per-instance pacing would not space two
+     * payments of one batch run.
+     * @var array<string,int> hrtime nanoseconds
+     */
+    private static array $lastPaymentCalls = [];
 
-    /** @param array<string,string> $config @param ?Closure $exchange Test seam; defaults to the real transport. */
-    public function __construct(private readonly array $config, ?Closure $exchange = null, private readonly ?Closure $clock = null) {
+    /**
+     * @param array<string,string> $config
+     * @param ?Closure $exchange Test seam; defaults to the real transport.
+     * @param ?Closure(int):void $pause Test seam for the Pix Pagamentos spacing (microseconds); defaults to usleep().
+     */
+    public function __construct(private readonly array $config, ?Closure $exchange = null, private readonly ?Closure $clock = null,
+        ?Closure $pause = null) {
         if (($config['MODE'] ?? '') !== 'production') {
             throw new InvalidArgumentException('sicoob_mode_unavailable');
         }
@@ -55,8 +79,9 @@ final class SicoobHttpClient {
             throw new InvalidArgumentException('invalid_sicoob_client_id');
         }
         $config['PIX_API_URL'] = ($config['PIX_API_URL'] ?? '') !== '' ? $config['PIX_API_URL'] : self::DEFAULT_PIX_API_URL;
+        $config['PIX_PAYMENTS_URL'] = ($config['PIX_PAYMENTS_URL'] ?? '') !== '' ? $config['PIX_PAYMENTS_URL'] : self::DEFAULT_PIX_PAYMENTS_URL;
         $config['COBRANCA_API_URL'] = ($config['COBRANCA_API_URL'] ?? '') !== '' ? $config['COBRANCA_API_URL'] : self::DEFAULT_COBRANCA_API_URL;
-        foreach (['AUTH_URL', 'API_BASE_URL', 'PIX_API_URL', 'COBRANCA_API_URL'] as $key) {
+        foreach (['AUTH_URL', 'API_BASE_URL', 'PIX_API_URL', 'PIX_PAYMENTS_URL', 'COBRANCA_API_URL'] as $key) {
             $p = parse_url((string)($config[$key] ?? ''));
             if (!is_array($p) || ($p['scheme'] ?? '') !== 'https' || !in_array(strtolower((string)($p['host'] ?? '')), self::HOSTS, true)
                 || isset($p['port']) || isset($p['user']) || isset($p['pass']) || isset($p['query']) || isset($p['fragment'])) {
@@ -64,8 +89,12 @@ final class SicoobHttpClient {
             }
         }
         $this->pixBaseUrl = rtrim($config['PIX_API_URL'], '/');
+        $this->pixPaymentsBaseUrl = rtrim($config['PIX_PAYMENTS_URL'], '/');
         $this->cobrancaBaseUrl = rtrim($config['COBRANCA_API_URL'], '/');
         $this->exchange = $exchange ?? Closure::fromCallable(new SicoobTransport());
+        $this->pause = $pause ?? static function (int $microseconds): void {
+            usleep($microseconds);
+        };
     }
 
     private function now(): int {
@@ -76,7 +105,7 @@ final class SicoobHttpClient {
      * @param list<string> $headers @param array<string,string>|null $form
      * @return array<string,mixed>
      */
-    private function request(string $method, string $url, array $headers, ?array $form, bool $statement): array {
+    private function request(string $method, string $url, array $headers, ?array $form, bool $statement, bool $payment = false): array {
         $p = parse_url($url);
         if (($p['scheme'] ?? '') !== 'https' || !in_array(strtolower((string)($p['host'] ?? '')), self::HOSTS, true)) {
             throw new RuntimeException('bank_api_host_not_trusted');
@@ -93,7 +122,12 @@ final class SicoobHttpClient {
         }
         if ($status < 200 || $status >= 300) {
             $retry = $r['retry_after'] ?? null;
-            throw new SicoobHttpFailure($status, is_string($retry) ? $retry : null, $statement);
+            throw new SicoobHttpFailure($status, is_string($retry) ? $retry : null, $statement,
+                $payment ? SicoobHttpFailure::problemFrom($body) : null);
+        }
+        if ($payment && trim($body) === '') {
+            // Pix Pagamentos accepts a batch with 202 and no body; callers validate what they read.
+            return [];
         }
         if (trim($body) === '') {
             // A command without a body (boleto write-off answers 204). Callers that need fields fail closed on [].
@@ -250,6 +284,101 @@ final class SicoobHttpClient {
     /** @return array<string,mixed> One refund (BACEN GET /pix/{e2eid}/devolucao/{id}). */
     public function pixRefundStatus(string $endToEndId, string $refundId): array {
         return $this->pix('GET', '/pix/' . self::e2e($endToEndId) . '/devolucao/' . self::refundId($refundId), null, self::PIX_READ_SCOPE);
+    }
+
+    /** @return array<string,mixed> One Pix Pagamentos batch (GET /pagamentos/lotes/{idLote}); 404 when the bank has none. */
+    public function pixPaymentBatch(string $batchId): array {
+        return $this->pixPayments('GET', '/pagamentos/lotes/' . self::uuid($batchId), null, self::PIX_PAYMENTS_READ_SCOPE);
+    }
+
+    /**
+     * Send a batch (POST /pagamentos/lotes/{idLote}). MOVES MONEY. The client-made
+     * batch id makes it idempotent: the bank answers 409 to a batch id it already has.
+     * A failure to get the write token is reported before anything is sent, as
+     * bank_pix_payment_access_rejected when the token endpoint refused the client or
+     * scope and bank_pix_payment_not_sent otherwise.
+     * @param array{lote: list<array<string,mixed>>} $body
+     * @return array<string,mixed> Usually empty (202 without a body).
+     */
+    public function sendPixPaymentBatch(string $batchId, array $body): array {
+        $items = $body['lote'] ?? null;
+        if (array_keys($body) !== ['lote'] || !is_array($items) || !array_is_list($items) || $items === [] || count($items) > 10) {
+            throw new InvalidArgumentException('invalid_pix_payment_batch');
+        }
+        $path = '/pagamentos/lotes/' . self::uuid($batchId);
+        return $this->pixPayments('POST', $path, $body, self::PIX_PAYMENTS_WRITE_SCOPE, $this->paymentWriteToken());
+    }
+
+    /** Write token; a failure here means nothing was sent. */
+    private function paymentWriteToken(): string {
+        try {
+            return $this->accessToken(self::PIX_PAYMENTS_WRITE_SCOPE);
+        } catch (SicoobHttpFailure $e) {
+            throw new RuntimeException(in_array($e->status, [400, 401, 403], true)
+                ? 'bank_pix_payment_access_rejected' : 'bank_pix_payment_not_sent');
+        } catch (\Throwable) {
+            throw new RuntimeException('bank_pix_payment_not_sent');
+        }
+    }
+
+    /** @return array<string,mixed> One sent Pix (GET /pagamentos/pix/{endToEndId}). */
+    public function pixPayment(string $endToEndId): array {
+        if (!preg_match(self::END_TO_END_ID_PATTERN, $endToEndId)) {
+            throw new InvalidArgumentException('invalid_pix_end_to_end_id');
+        }
+        return $this->pixPayments('GET', '/pagamentos/pix/' . $endToEndId, null, self::PIX_PAYMENTS_READ_SCOPE);
+    }
+
+    /** Test seam: forget the process-wide Pix Pagamentos pacing (it only ever adds waits). */
+    public static function forgetPaymentPacingForTests(): void {
+        self::$lastPaymentCalls = [];
+    }
+
+    private static function uuid(string $value): string {
+        if (!preg_match(self::UUID_V4_PATTERN, $value)) {
+            throw new InvalidArgumentException('invalid_pix_payment_batch_id');
+        }
+        return $value;
+    }
+
+    /**
+     * Pix Pagamentos request, spaced from the previous one of this client by the
+     * bank's 1 request/second limit (pacing only; a 429 is never retried here).
+     * @param array<string,mixed>|null $json JSON body (POST only)
+     * @return array<string,mixed>
+     */
+    private function pixPayments(string $method, string $path, ?array $json, string $scope, ?string $token = null): array {
+        $call = function () use ($method, $path, $json, $scope, &$token): array {
+            $bearer = $token ?? ($json !== null ? $this->paymentWriteToken() : $this->accessToken($scope));
+            $token = null;
+            $last = self::$lastPaymentCalls[$this->config['CLIENT_ID']] ?? null;
+            if ($last !== null) {
+                $waited = intdiv(hrtime(true) - $last, 1000);
+                if ($waited < self::PIX_PAYMENTS_MIN_INTERVAL_US) {
+                    ($this->pause)(self::PIX_PAYMENTS_MIN_INTERVAL_US - $waited);
+                }
+            }
+            $headers = ['Authorization: Bearer ' . $bearer, 'client_id: ' . $this->config['CLIENT_ID'],
+                'Accept: application/json'];
+            if ($json !== null) {
+                $headers[] = 'Content-Type: application/json';
+            }
+            try {
+                return $this->request($method, $this->pixPaymentsBaseUrl . $path, $headers, $json, false, true);
+            } finally {
+                self::$lastPaymentCalls[$this->config['CLIENT_ID']] = hrtime(true);
+            }
+        };
+        try {
+            return $call();
+        } catch (SicoobHttpFailure $e) {
+            // One retry on 401 with a fresh token; safe for the POST because the batch id is idempotent.
+            if ($e->status !== 401) {
+                throw $e;
+            }
+            unset($this->tokens[$scope]);
+            return $call();
+        }
     }
 
     /** @return array{pixKey:?string,boletoClientNumber:?string} charge settings provisioned beside the credential */

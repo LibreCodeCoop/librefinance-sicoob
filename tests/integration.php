@@ -54,20 +54,24 @@ $check($phase === 'enabled', 'known phase');
 $check($apps->isEnabledForUser('librefinance_sicoob'), 'app is enabled');
 $check(isset($providers['sicoob']), 'provider registered through native event');
 $provider = $providers['sicoob'];
-// With a core that offers the Pix capability the registered provider is the Pix wrapper,
-// which delegates statements to SicoobProvider unchanged.
-$check(match (true) {
-    interface_exists(\OCA\LibreFinance\Domain\Banking\Providers\ChargeProviderInterface::class)
-        && interface_exists(\OCA\LibreFinance\Domain\Banking\Providers\BalanceProviderInterface::class)
-        && interface_exists(\OCA\LibreFinance\Domain\Banking\Providers\PixProviderInterface::class)
-        => $provider instanceof \OCA\LibreFinanceSicoob\Provider\SicoobChargeProvider,
-    interface_exists(\OCA\LibreFinance\Domain\Banking\Providers\BalanceProviderInterface::class)
-        && interface_exists(\OCA\LibreFinance\Domain\Banking\Providers\PixProviderInterface::class)
-        => $provider instanceof \OCA\LibreFinanceSicoob\Provider\SicoobBalanceProvider,
-    interface_exists(\OCA\LibreFinance\Domain\Banking\Providers\PixProviderInterface::class)
-        => $provider instanceof \OCA\LibreFinanceSicoob\Provider\SicoobPixProvider,
-    default => $provider instanceof SicoobProvider,
-}, 'provider class');
+// Each optional core capability wraps the previous one, in this order, and exactly one provider
+// object is registered: the wrapper that ends the longest prefix of the chain the core offers.
+$chain = ['PixProviderInterface' => 'SicoobPixProvider', 'BalanceProviderInterface' => 'SicoobBalanceProvider',
+    'ChargeProviderInterface' => 'SicoobChargeProvider', 'OutboundPaymentProviderInterface' => 'SicoobPixPaymentProvider'];
+$expected = SicoobProvider::class;
+foreach ($chain as $capability => $class) {
+    if (!interface_exists('OCA\\LibreFinance\\Domain\\Banking\\Providers\\' . $capability)) {
+        break;
+    }
+    $check(is_a($provider, 'OCA\\LibreFinance\\Domain\\Banking\\Providers\\' . $capability), 'provider implements ' . $capability);
+    $expected = 'OCA\\LibreFinanceSicoob\\Provider\\' . $class;
+}
+$check(get_class($provider) === $expected, 'provider class');
+if ($provider instanceof \OCA\LibreFinance\Domain\Banking\Providers\OutboundPaymentProviderInterface) {
+    // A legacy context without an authorized account reference can never pay.
+    $check($provider->outboundCapabilities(new BankConnectionContext(1, 7, 'sicoob', 'BRL', 'sicoob/space-1/account-7')) === [],
+        'no payment capabilities without an authorized account reference');
+}
 $check($provider->appId() === 'librefinance_sicoob' && $provider->id() === 'sicoob', 'provider identity');
 
 $ctx = new BankConnectionContext(1, 7, 'sicoob', 'BRL', 'sicoob/space-1/account-7');
