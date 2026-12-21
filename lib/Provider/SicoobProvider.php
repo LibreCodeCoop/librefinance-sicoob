@@ -17,11 +17,12 @@ use DomainException;
 use InvalidArgumentException;
 use OCA\LibreFinance\Domain\Banking\Providers\BankConnectionContext;
 use OCA\LibreFinance\Domain\Banking\Providers\BankProviderInterface;
+use OCA\LibreFinance\Domain\Banking\Providers\BankTimeZoneInterface;
 use RuntimeException;
 use Throwable;
 
 /** Read-only Sicoob provider; reader is resolved per exact authorized context. */
-final class SicoobProvider implements BankProviderInterface {
+final class SicoobProvider implements BankProviderInterface, BankTimeZoneInterface {
     public const PROVIDER_ID = 'sicoob';
     public const APP_ID = 'librefinance_sicoob';
 
@@ -94,6 +95,11 @@ final class SicoobProvider implements BankProviderInterface {
 
     public function id(): string {
         return self::PROVIDER_ID;
+    }
+
+    /** Sicoob's calendar for booking, due and scheduling dates (core BankCalendar). */
+    public function bankTimeZone(): string {
+        return SicoobCalendar::TIMEZONE;
     }
 
     public function name(): string {

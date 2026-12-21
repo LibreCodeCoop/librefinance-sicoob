@@ -13,6 +13,7 @@ use DomainException;
 use OCA\LibreFinance\Domain\Banking\Providers\BalanceProviderInterface;
 use OCA\LibreFinance\Domain\Banking\Providers\BankConnectionContext;
 use OCA\LibreFinance\Domain\Banking\Providers\BankProviderInterface;
+use OCA\LibreFinance\Domain\Banking\Providers\BankTimeZoneInterface;
 use OCA\LibreFinance\Domain\Banking\Providers\PixProviderInterface;
 use OCA\LibreFinance\Domain\Banking\Providers\PixRefund;
 use OCA\LibreFinance\Domain\Banking\Providers\ProviderBalance;
@@ -25,7 +26,7 @@ use Throwable;
  * balance comes from conta-corrente GET /saldo with the same scoped, read-only
  * credentials. Registered only when the core offers both capabilities.
  */
-final class SicoobBalanceProvider implements BankProviderInterface, PixProviderInterface, BalanceProviderInterface {
+final class SicoobBalanceProvider implements BankProviderInterface, PixProviderInterface, BalanceProviderInterface, BankTimeZoneInterface {
     /**
      * @param Closure(BankConnectionContext):?object $readerResolver
      * @param ?Closure():int $clock
@@ -40,6 +41,11 @@ final class SicoobBalanceProvider implements BankProviderInterface, PixProviderI
 
     public function id(): string {
         return $this->pix->id();
+    }
+
+    /** Sicoob's calendar for booking, due and scheduling dates (core BankCalendar). */
+    public function bankTimeZone(): string {
+        return SicoobCalendar::TIMEZONE;
     }
 
     public function name(): string {

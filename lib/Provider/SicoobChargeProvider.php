@@ -13,6 +13,7 @@ use DomainException;
 use OCA\LibreFinance\Domain\Banking\Providers\BalanceProviderInterface;
 use OCA\LibreFinance\Domain\Banking\Providers\BankConnectionContext;
 use OCA\LibreFinance\Domain\Banking\Providers\BankProviderInterface;
+use OCA\LibreFinance\Domain\Banking\Providers\BankTimeZoneInterface;
 use OCA\LibreFinance\Domain\Banking\Providers\ChargeProviderInterface;
 use OCA\LibreFinance\Domain\Banking\Providers\ChargeRequest;
 use OCA\LibreFinance\Domain\Banking\Providers\PixProviderInterface;
@@ -31,7 +32,7 @@ use Throwable;
  * boleto-client-number file beside the connection's credential. Registered only
  * when the core offers the charge capability.
  */
-final class SicoobChargeProvider implements BankProviderInterface, PixProviderInterface, BalanceProviderInterface, ChargeProviderInterface {
+final class SicoobChargeProvider implements BankProviderInterface, PixProviderInterface, BalanceProviderInterface, ChargeProviderInterface, BankTimeZoneInterface {
     /** Days a Pix with due date can still be paid after it (BACEN validadeAposVencimento). */
     public const PIX_DAYS_AFTER_DUE = 30;
     private const READ_CODES = ['charge_rate_limited', 'charge_access_rejected', 'charge_provider_unavailable',
@@ -53,6 +54,11 @@ final class SicoobChargeProvider implements BankProviderInterface, PixProviderIn
 
     public function id(): string {
         return $this->balance->id();
+    }
+
+    /** Sicoob's calendar for booking, due and scheduling dates (core BankCalendar). */
+    public function bankTimeZone(): string {
+        return SicoobCalendar::TIMEZONE;
     }
 
     public function name(): string {
@@ -425,7 +431,7 @@ final class SicoobChargeProvider implements BankProviderInterface, PixProviderIn
         }
         foreach ($candidates as $value) {
             if (is_string($value) && preg_match('/^([0-9]{4}-[0-9]{2}-[0-9]{2})/', $value, $m)) {
-                $day = DateTimeImmutable::createFromFormat('!Y-m-d H:i', $m[1] . ' 12:00', new \DateTimeZone('America/Sao_Paulo'));
+                $day = DateTimeImmutable::createFromFormat('!Y-m-d H:i', $m[1] . ' 12:00', SicoobCalendar::zone());
                 if ($day !== false && $day->format('Y-m-d') === $m[1]) {
                     return $day->getTimestamp();
                 }
