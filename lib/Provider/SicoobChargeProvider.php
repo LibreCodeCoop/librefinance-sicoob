@@ -10,29 +10,19 @@ namespace OCA\LibreFinanceSicoob\Provider;
 use Closure;
 use DateTimeImmutable;
 use DomainException;
-use OCA\LibreFinance\Domain\Banking\Providers\BalanceProviderInterface;
 use OCA\LibreFinance\Domain\Banking\Providers\BankConnectionContext;
-use OCA\LibreFinance\Domain\Banking\Providers\BankProviderInterface;
-use OCA\LibreFinance\Domain\Banking\Providers\BankTimeZoneInterface;
 use OCA\LibreFinance\Domain\Banking\Providers\ChargeProviderInterface;
 use OCA\LibreFinance\Domain\Banking\Providers\ChargeRequest;
-use OCA\LibreFinance\Domain\Banking\Providers\PixProviderInterface;
-use OCA\LibreFinance\Domain\Banking\Providers\PixRefund;
-use OCA\LibreFinance\Domain\Banking\Providers\ProviderBalance;
 use OCA\LibreFinance\Domain\Banking\Providers\ProviderCharge;
-use OCA\LibreFinance\Domain\Banking\Providers\ReceivedPix;
 use Throwable;
 
 /**
- * Sicoob provider with the core charge capability on top of the balance one:
- * statements, Pix and balance are delegated to SicoobBalanceProvider unchanged;
- * invoices are charged by a Pix charge (BACEN cob without due date, cobv with
+ * Sicoob charge capability: invoices are charged by a Pix charge (BACEN cob without due date, cobv with
  * one, the core charge id as txid) or by a registered boleto (Cobrança Bancária
  * v3, the core reference as seuNumero). Pix needs a pix-key file and boleto a
- * boleto-client-number file beside the connection's credential. Registered only
- * when the core offers the charge capability.
+ * boleto-client-number file beside the connection's credential.
  */
-final class SicoobChargeProvider implements BankProviderInterface, PixProviderInterface, BalanceProviderInterface, ChargeProviderInterface, BankTimeZoneInterface {
+final class SicoobChargeProvider implements ChargeProviderInterface {
     /** Days a Pix with due date can still be paid after it (BACEN validadeAposVencimento). */
     public const PIX_DAYS_AFTER_DUE = 30;
     private const READ_CODES = ['charge_rate_limited', 'charge_access_rejected', 'charge_provider_unavailable',
@@ -44,50 +34,8 @@ final class SicoobChargeProvider implements BankProviderInterface, PixProviderIn
      * @param Closure(BankConnectionContext):?object $readerResolver
      * @param ?Closure():int $clock
      */
-    public function __construct(private readonly SicoobBalanceProvider $balance, private readonly Closure $readerResolver,
+    public function __construct(private readonly Closure $readerResolver,
         private readonly ?Closure $clock = null) {
-    }
-
-    public function appId(): string {
-        return $this->balance->appId();
-    }
-
-    public function id(): string {
-        return $this->balance->id();
-    }
-
-    /** Sicoob's calendar for booking, due and scheduling dates (core BankCalendar). */
-    public function bankTimeZone(): string {
-        return SicoobCalendar::TIMEZONE;
-    }
-
-    public function name(): string {
-        return $this->balance->name();
-    }
-
-    public function fetch(BankConnectionContext $context, DateTimeImmutable $from, DateTimeImmutable $through): iterable {
-        return $this->balance->fetch($context, $from, $through);
-    }
-
-    public function receivedPix(BankConnectionContext $context, DateTimeImmutable $from, DateTimeImmutable $through): array {
-        return $this->balance->receivedPix($context, $from, $through);
-    }
-
-    public function receivedPixById(BankConnectionContext $context, string $endToEndId): ?ReceivedPix {
-        return $this->balance->receivedPixById($context, $endToEndId);
-    }
-
-    public function refundPix(BankConnectionContext $context, string $endToEndId, string $refundId,
-        int $amountCents, string $description): PixRefund {
-        return $this->balance->refundPix($context, $endToEndId, $refundId, $amountCents, $description);
-    }
-
-    public function pixRefund(BankConnectionContext $context, string $endToEndId, string $refundId): PixRefund {
-        return $this->balance->pixRefund($context, $endToEndId, $refundId);
-    }
-
-    public function currentBalance(BankConnectionContext $context): ProviderBalance {
-        return $this->balance->currentBalance($context);
     }
 
     public function chargeMethods(BankConnectionContext $context): array {

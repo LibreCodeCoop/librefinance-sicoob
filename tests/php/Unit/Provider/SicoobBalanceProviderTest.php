@@ -46,8 +46,7 @@ final class SicoobBalanceProviderTest extends TestCase {
             }
         };
         $resolver = static fn (BankConnectionContext $c): object => $reader;
-        $statements = new SicoobProvider(static fn (BankConnectionContext $c) => null, true);
-        return new SicoobBalanceProvider(new SicoobPixProvider($statements, $resolver), $resolver, static fn (): int => 1797681600);
+        return new SicoobBalanceProvider($resolver, static fn (): int => 1797681600);
     }
 
     public function testReadsBalanceBlockedAndLimitExactly(): void {
@@ -113,8 +112,7 @@ final class SicoobBalanceProviderTest extends TestCase {
             'bank_credential_scope_mismatch' => 'balance_binding_mismatch',
             'something_else' => 'balance_provider_unavailable'] as $reason => $code) {
             $resolver = static fn (BankConnectionContext $c): object => throw new RuntimeException($reason);
-            $statements = new SicoobProvider(static fn (BankConnectionContext $c) => null, true);
-            $p = new SicoobBalanceProvider(new SicoobPixProvider($statements, $resolver), $resolver, static fn (): int => 1797681600);
+                $p = new SicoobBalanceProvider($resolver, static fn (): int => 1797681600);
             try {
                 $p->currentBalance($this->ctx());
                 $this->fail('expected ' . $code);
@@ -122,10 +120,5 @@ final class SicoobBalanceProviderTest extends TestCase {
                 $this->assertSame($code, $e->getMessage());
             }
         }
-    }
-
-    public function testIdentityIsDelegated(): void {
-        $p = $this->provider(['resultado' => ['saldo' => '1.00']]);
-        $this->assertSame(['librefinance_sicoob', 'sicoob', 'Sicoob'], [$p->appId(), $p->id(), $p->name()]);
     }
 }

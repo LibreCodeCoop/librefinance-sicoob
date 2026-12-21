@@ -63,7 +63,7 @@ final class SicoobPixProviderTest extends TestCase {
             }
         };
         $resolver = static fn () => $reader;
-        return new SicoobPixProvider(new SicoobProvider($resolver, true), $resolver);
+        return new SicoobPixProvider($resolver);
     }
 
     private static function pix(array $over = []): array {
@@ -176,10 +176,5 @@ final class SicoobPixProviderTest extends TestCase {
         $this->assertSame([], $calls, 'nothing sent to the bank');
         $this->expectExceptionObject(new DomainException('pix_binding_mismatch'));
         $this->provider([])->receivedPix($this->ctx(null), new DateTimeImmutable('2026-12-19'), new DateTimeImmutable('2026-12-20'));
-    }
-
-    public function testStatementsAreDelegated(): void {
-        $p = $this->provider([]);
-        $this->assertSame(['librefinance_sicoob', 'sicoob', 'Sicoob'], [$p->appId(), $p->id(), $p->name()]);
     }
 }

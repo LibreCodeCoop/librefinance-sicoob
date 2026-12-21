@@ -92,8 +92,7 @@ final class SicoobChargeProviderTest extends TestCase {
             }
         };
         $resolver = static fn (BankConnectionContext $c): object => $reader;
-        $balance = new SicoobBalanceProvider(new SicoobPixProvider(new SicoobProvider($resolver, true), $resolver), $resolver);
-        return new SicoobChargeProvider($balance, $resolver, static fn (): int => self::NOW);
+        return new SicoobChargeProvider($resolver, static fn (): int => self::NOW);
     }
 
     private static function cob(string $status, array $extra = []): array {
