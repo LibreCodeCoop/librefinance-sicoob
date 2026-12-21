@@ -11,46 +11,22 @@ use Closure;
 use DateTimeImmutable;
 use DomainException;
 use OCA\LibreFinance\Domain\Banking\Providers\BankConnectionContext;
-use OCA\LibreFinance\Domain\Banking\Providers\BankProviderInterface;
-use OCA\LibreFinance\Domain\Banking\Providers\BankTimeZoneInterface;
 use OCA\LibreFinance\Domain\Banking\Providers\PixProviderInterface;
 use OCA\LibreFinance\Domain\Banking\Providers\PixRefund;
 use OCA\LibreFinance\Domain\Banking\Providers\ReceivedPix;
 use Throwable;
 
 /**
- * Sicoob provider with the core Pix capability: statements are delegated to
- * SicoobProvider unchanged; received Pix and refunds use the standard Pix API with
- * the same scoped credentials. Registered only when the core offers the capability.
+ * Sicoob Pix capability: received Pix and refunds through the standard Pix API
+ * with the connection's scoped credentials.
  */
-final class SicoobPixProvider implements BankProviderInterface, PixProviderInterface, BankTimeZoneInterface {
+final class SicoobPixProvider implements PixProviderInterface {
     private const READ_CODES = [
         'pix_rate_limited', 'pix_access_rejected', 'pix_provider_unavailable', 'pix_binding_mismatch', 'pix_not_found',
     ];
 
     /** @param Closure(BankConnectionContext):?object $readerResolver */
-    public function __construct(private readonly SicoobProvider $statements, private readonly Closure $readerResolver) {
-    }
-
-    public function appId(): string {
-        return $this->statements->appId();
-    }
-
-    public function id(): string {
-        return $this->statements->id();
-    }
-
-    /** Sicoob's calendar for booking, due and scheduling dates (core BankCalendar). */
-    public function bankTimeZone(): string {
-        return SicoobCalendar::TIMEZONE;
-    }
-
-    public function name(): string {
-        return $this->statements->name();
-    }
-
-    public function fetch(BankConnectionContext $context, DateTimeImmutable $from, DateTimeImmutable $through): iterable {
-        return $this->statements->fetch($context, $from, $through);
+    public function __construct(private readonly Closure $readerResolver) {
     }
 
     public function receivedPix(BankConnectionContext $context, DateTimeImmutable $from, DateTimeImmutable $through): array {

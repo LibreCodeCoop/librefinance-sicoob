@@ -8,69 +8,23 @@ declare(strict_types=1);
 namespace OCA\LibreFinanceSicoob\Provider;
 
 use Closure;
-use DateTimeImmutable;
 use DomainException;
 use OCA\LibreFinance\Domain\Banking\Providers\BalanceProviderInterface;
 use OCA\LibreFinance\Domain\Banking\Providers\BankConnectionContext;
-use OCA\LibreFinance\Domain\Banking\Providers\BankProviderInterface;
-use OCA\LibreFinance\Domain\Banking\Providers\BankTimeZoneInterface;
-use OCA\LibreFinance\Domain\Banking\Providers\PixProviderInterface;
-use OCA\LibreFinance\Domain\Banking\Providers\PixRefund;
 use OCA\LibreFinance\Domain\Banking\Providers\ProviderBalance;
-use OCA\LibreFinance\Domain\Banking\Providers\ReceivedPix;
 use Throwable;
 
 /**
- * Sicoob provider with the core balance capability on top of the Pix one:
- * statements and Pix are delegated to SicoobPixProvider unchanged; the current
- * balance comes from conta-corrente GET /saldo with the same scoped, read-only
- * credentials. Registered only when the core offers both capabilities.
+ * Sicoob balance capability: the current balance from conta-corrente GET /saldo
+ * with the connection's scoped, read-only credentials.
  */
-final class SicoobBalanceProvider implements BankProviderInterface, PixProviderInterface, BalanceProviderInterface, BankTimeZoneInterface {
+final class SicoobBalanceProvider implements BalanceProviderInterface {
     /**
      * @param Closure(BankConnectionContext):?object $readerResolver
      * @param ?Closure():int $clock
      */
-    public function __construct(private readonly SicoobPixProvider $pix, private readonly Closure $readerResolver,
+    public function __construct(private readonly Closure $readerResolver,
         private readonly ?Closure $clock = null) {
-    }
-
-    public function appId(): string {
-        return $this->pix->appId();
-    }
-
-    public function id(): string {
-        return $this->pix->id();
-    }
-
-    /** Sicoob's calendar for booking, due and scheduling dates (core BankCalendar). */
-    public function bankTimeZone(): string {
-        return SicoobCalendar::TIMEZONE;
-    }
-
-    public function name(): string {
-        return $this->pix->name();
-    }
-
-    public function fetch(BankConnectionContext $context, DateTimeImmutable $from, DateTimeImmutable $through): iterable {
-        return $this->pix->fetch($context, $from, $through);
-    }
-
-    public function receivedPix(BankConnectionContext $context, DateTimeImmutable $from, DateTimeImmutable $through): array {
-        return $this->pix->receivedPix($context, $from, $through);
-    }
-
-    public function receivedPixById(BankConnectionContext $context, string $endToEndId): ?ReceivedPix {
-        return $this->pix->receivedPixById($context, $endToEndId);
-    }
-
-    public function refundPix(BankConnectionContext $context, string $endToEndId, string $refundId,
-        int $amountCents, string $description): PixRefund {
-        return $this->pix->refundPix($context, $endToEndId, $refundId, $amountCents, $description);
-    }
-
-    public function pixRefund(BankConnectionContext $context, string $endToEndId, string $refundId): PixRefund {
-        return $this->pix->pixRefund($context, $endToEndId, $refundId);
     }
 
     public function currentBalance(BankConnectionContext $context): ProviderBalance {
