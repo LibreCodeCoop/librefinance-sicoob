@@ -9,28 +9,16 @@ namespace OCA\LibreFinanceSicoob\Tests\Unit\Provider;
 
 use OCA\LibreFinance\Domain\Banking\BankCalendar;
 use OCA\LibreFinance\Domain\Banking\Providers\BankTimeZoneInterface;
-use OCA\LibreFinanceSicoob\Provider\SicoobBalanceProvider;
 use OCA\LibreFinanceSicoob\Provider\SicoobCalendar;
-use OCA\LibreFinanceSicoob\Provider\SicoobChargeProvider;
-use OCA\LibreFinanceSicoob\Provider\SicoobPixPaymentProvider;
-use OCA\LibreFinanceSicoob\Provider\SicoobPixProvider;
-use OCA\LibreFinanceSicoob\Provider\SicoobProvider;
+use OCA\LibreFinanceSicoob\Provider\SicoobConnector;
 use PHPUnit\Framework\TestCase;
 
 final class SicoobCalendarTest extends TestCase {
-    /** @return list<array{0:class-string}> */
-    public static function providers(): array {
-        return [[SicoobProvider::class], [SicoobPixProvider::class], [SicoobChargeProvider::class],
-            [SicoobBalanceProvider::class], [SicoobPixPaymentProvider::class]];
-    }
-
-    /** @dataProvider providers */
-    #[\PHPUnit\Framework\Attributes\DataProvider('providers')]
-    public function testEveryProviderDeclaresTheBrasiliaCalendarToTheCore(string $class): void {
-        $provider = (new \ReflectionClass($class))->newInstanceWithoutConstructor();
-        $this->assertInstanceOf(BankTimeZoneInterface::class, $provider);
-        $this->assertSame('America/Sao_Paulo', $provider->bankTimeZone());
-        $this->assertSame('America/Sao_Paulo', BankCalendar::providerZone($provider)?->getName());
+    public function testTheRegisteredConnectorDeclaresTheBrasiliaCalendarToTheCore(): void {
+        $connector = SicoobConnector::create(static fn () => null);
+        $this->assertInstanceOf(BankTimeZoneInterface::class, $connector);
+        $this->assertSame('America/Sao_Paulo', $connector->bankTimeZone());
+        $this->assertSame('America/Sao_Paulo', BankCalendar::providerZone($connector)?->getName());
     }
 
     public function testCalendarZone(): void {

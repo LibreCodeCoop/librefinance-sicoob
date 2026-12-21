@@ -21,8 +21,6 @@ final class SicoobConnector {
     public const APP_ID = 'librefinance_sicoob';
     public const ID = 'sicoob';
     public const NAME = 'Sicoob';
-    /** Sicoob statement days and due dates follow Brasília. */
-    public const TIME_ZONE = SicoobPixPaymentProvider::BANK_TIMEZONE;
 
     private function __construct() {
     }
@@ -37,6 +35,6 @@ final class SicoobConnector {
             balance: new SicoobBalanceProvider($resolver),
             charges: new SicoobChargeProvider($resolver),
             payments: new SicoobPixPaymentProvider($resolver),
-            timeZone: self::TIME_ZONE);
+            timeZone: SicoobCalendar::TIMEZONE);
     }
 }
