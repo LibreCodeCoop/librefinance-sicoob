@@ -12,6 +12,7 @@ use DateTimeImmutable;
 use DomainException;
 use OCA\LibreFinance\Domain\Banking\Providers\BankConnectionContext;
 use OCA\LibreFinance\Domain\Banking\Providers\BankProviderInterface;
+use OCA\LibreFinance\Domain\Banking\Providers\BankTimeZoneInterface;
 use OCA\LibreFinance\Domain\Banking\Providers\PixProviderInterface;
 use OCA\LibreFinance\Domain\Banking\Providers\PixRefund;
 use OCA\LibreFinance\Domain\Banking\Providers\ReceivedPix;
@@ -22,7 +23,7 @@ use Throwable;
  * SicoobProvider unchanged; received Pix and refunds use the standard Pix API with
  * the same scoped credentials. Registered only when the core offers the capability.
  */
-final class SicoobPixProvider implements BankProviderInterface, PixProviderInterface {
+final class SicoobPixProvider implements BankProviderInterface, PixProviderInterface, BankTimeZoneInterface {
     private const READ_CODES = [
         'pix_rate_limited', 'pix_access_rejected', 'pix_provider_unavailable', 'pix_binding_mismatch', 'pix_not_found',
     ];
@@ -37,6 +38,11 @@ final class SicoobPixProvider implements BankProviderInterface, PixProviderInter
 
     public function id(): string {
         return $this->statements->id();
+    }
+
+    /** Sicoob's calendar for booking, due and scheduling dates (core BankCalendar). */
+    public function bankTimeZone(): string {
+        return SicoobCalendar::TIMEZONE;
     }
 
     public function name(): string {

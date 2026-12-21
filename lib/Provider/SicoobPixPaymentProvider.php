@@ -14,6 +14,7 @@ use DomainException;
 use OCA\LibreFinance\Domain\Banking\Providers\BalanceProviderInterface;
 use OCA\LibreFinance\Domain\Banking\Providers\BankConnectionContext;
 use OCA\LibreFinance\Domain\Banking\Providers\BankProviderInterface;
+use OCA\LibreFinance\Domain\Banking\Providers\BankTimeZoneInterface;
 use OCA\LibreFinance\Domain\Banking\Providers\ChargeProviderInterface;
 use OCA\LibreFinance\Domain\Banking\Providers\ChargeRequest;
 use OCA\LibreFinance\Domain\Banking\Providers\OutboundPayment;
@@ -46,10 +47,10 @@ use Throwable;
  * Pix and TED. See docs/PAYMENTS.md.
  */
 final class SicoobPixPaymentProvider implements BankProviderInterface, PixProviderInterface, BalanceProviderInterface,
-    ChargeProviderInterface, OutboundPaymentProviderInterface {
+    ChargeProviderInterface, OutboundPaymentProviderInterface, BankTimeZoneInterface {
     public const BATCH_NAMESPACE = 'sicoob-lote';
     public const ITEM_NAMESPACE = 'sicoob-item';
-    public const BANK_TIMEZONE = 'America/Sao_Paulo';
+    public const BANK_TIMEZONE = SicoobCalendar::TIMEZONE;
     public const FAILURE_REJECTED = 'bank_rejected';
     public const FAILURE_NOT_COMPLETED = 'bank_not_completed';
 
@@ -70,6 +71,11 @@ final class SicoobPixPaymentProvider implements BankProviderInterface, PixProvid
 
     public function id(): string {
         return $this->charges->id();
+    }
+
+    /** Sicoob's calendar for booking, due and scheduling dates (core BankCalendar). */
+    public function bankTimeZone(): string {
+        return SicoobCalendar::TIMEZONE;
     }
 
     public function name(): string {
@@ -237,7 +243,7 @@ final class SicoobPixPaymentProvider implements BankProviderInterface, PixProvid
 
     /**
      * Pure rule: the one-item batch for $payment. $today is the bank's current
-     * date (Y-m-d, America/Sao_Paulo); a scheduled date after it becomes
+     * date (Y-m-d, Sicoob's calendar); a scheduled date after it becomes
      * dataAgendamento, an earlier or equal one is sent now (the bank refuses
      * today's date as a schedule). Data the bank would refuse throws
      * payment_rejected here, before any call.
