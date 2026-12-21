@@ -45,6 +45,7 @@ final class SicoobConnectorTest extends TestCase {
             $this->assertInstanceOf($interface, $connector);
         }
         $this->assertSame(['librefinance_sicoob', 'sicoob', 'Sicoob'], [$connector->appId(), $connector->id(), $connector->name()]);
+        $this->assertSame('America/Sao_Paulo', $connector->bankTimeZone());
         $statements = new SicoobProvider(static fn () => null, true);
         $this->assertSame([$statements->appId(), $statements->id(), $statements->name()],
             [$connector->appId(), $connector->id(), $connector->name()]);

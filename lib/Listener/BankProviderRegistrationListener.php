@@ -8,6 +8,7 @@ declare(strict_types=1);
 namespace OCA\LibreFinanceSicoob\Listener;
 
 use OCA\LibreFinance\Domain\Banking\Connector\BankConnector;
+use OCA\LibreFinance\Domain\Banking\Providers\BankTimeZoneInterface;
 use OCA\LibreFinance\Domain\Banking\Providers\BankConnectionContext;
 use OCA\LibreFinance\Domain\Banking\Providers\RegisterBankProvidersEvent;
 use OCA\LibreFinanceSicoob\AppInfo\Application;
@@ -26,9 +27,10 @@ final class BankProviderRegistrationListener implements IEventListener {
         if (!$event instanceof RegisterBankProvidersEvent) {
             return;
         }
-        if (!class_exists(BankConnector::class)) {
+        // The kit with bank calendars (core 0.18.74+): an older core gets no provider, and says so.
+        if (!class_exists(BankConnector::class) || !is_subclass_of(BankConnector::class, BankTimeZoneInterface::class)) {
             // A core without the bank connector kit: register nothing rather than break the event.
-            $this->logger->error('Sicoob connector needs a LibreFinance core with the bank connector kit', ['app' => Application::APP_ID]);
+            $this->logger->error('Sicoob connector needs a LibreFinance core with the bank connector kit (0.18.74 or later)', ['app' => Application::APP_ID]);
             return;
         }
         // Reader per authorized context from the scoped OAuth2/mTLS resolver, bound to the
