@@ -57,6 +57,7 @@ final class SicoobStatementMapper {
                     self::parseDate($row['data'] ?? null),
                     $sign * self::parseMoney($row['valor'] ?? null),
                     $description,
+                    self::counterparty($row['descInfComplementar'] ?? null),
                 );
                 $seen[$id] = true;
                 $entries[] = $entry;
@@ -73,6 +74,33 @@ final class SicoobStatementMapper {
         }
         $description = trim(preg_replace('/[\x00-\x1F\x7F]+/u', ' ', $description) ?? '');
         return $description !== '' && strlen($description) <= 240 ? $description : null;
+    }
+
+    /**
+     * Name of who paid or was paid, from the complementary text ("A|@B|@C"): the
+     * favored or remitting party of a transfer, else the name written right before
+     * a tax id. Null when the bank tells none; it never rejects the entry.
+     */
+    private static function counterparty(mixed $text): ?string {
+        if (!is_string($text) || !preg_match('//u', $text)) {
+            return null;
+        }
+        $text = preg_replace('/[\x00-\x1F\x7F]+/u', ' ', $text) ?? '';
+        $parts = array_map(static fn(string $part): string => trim(ltrim(trim($part), '@')), explode('|', $text));
+        $name = null;
+        if (preg_match('/^(?:FAV|REM)\.?:\s*(.*)$/iu', $parts[0], $match)) {
+            // Never the other names of the text: they belong to the other side.
+            $name = $match[1];
+        } else {
+            foreach ($parts as $index => $part) {
+                if ($index > 0 && preg_match('/^[\d*][\d*.\/ -]{9,}$/', $part)) {
+                    // The first part of a Pix names the operation ("Pagamento Pix"), not a person.
+                    $name = $index === 1 && preg_match('/^pix\b|\bpix$/iu', $parts[0]) ? null : $parts[$index - 1];
+                    break;
+                }
+            }
+        }
+        return $name !== null && preg_match('/\pL/u', $name) ? trim(mb_substr($name, 0, 160)) : null;
     }
 
     private static function parseDate(mixed $input): string {
